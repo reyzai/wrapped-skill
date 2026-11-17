@@ -23,9 +23,10 @@ Run no command and read no file before the developer answers. Show this text as 
 >
 > - Your global git user name (`git config --global user.name`). The story shows it.
 > - For each agent, counts: sessions, prompts, active days, prompts in each hour of the day, and tokens by kind.
+> - The number of days with a prompt to any agent.
 > - For each agent, the first and the last day of its history.
 > - The names of your ten most used Claude Code skills and slash commands, as you typed them, with their counts.
-> - For each agent, the names of its ten most used models, with their counts.
+> - For each agent, the names of its ten most used models, with their counts. A model name uploads only when it starts with `claude-`, `gpt-`, `chatgpt-`, `codex-` or `o` and a digit. Every other model name uploads as `other`.
 >
 > It uploads no prompt text, no code, no file path and no project name.
 >
@@ -54,3 +55,4 @@ node <this skill folder>/scripts/build-profile.mjs --upload
 - When the script succeeds, show its two output lines as written: the story link and the owner name.
 - A second run on the same machine updates the story at the same link.
 - When the script fails, show its error line. Do not retry.
+- When the script finds no Claude Code and no Codex CLI history, it uploads nothing. Show its error line, say that nothing was uploaded, and stop. Do not upload by another way.

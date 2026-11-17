@@ -93,6 +93,12 @@
       "maxLength": 100,
       "pattern": "^[A-Za-z0-9][A-Za-z0-9_.:-]{0,99}$"
     },
+    "modelName": {
+      "description": "A model name that starts with the prefix of a known vendor, Anthropic or OpenAI, or `other` for the group of every other name.",
+      "$ref": "#/$defs/name",
+      "type": "string",
+      "pattern": "^(?:claude-|gpt-|chatgpt-|codex-|o[0-9])|^other$"
+    },
     "ranking": {
       "description": "The uses of each name, the most used first.",
       "type": "object",
@@ -125,6 +131,24 @@
                 "type": "integer",
                 "minimum": 1,
                 "maximum": 9007199254740991
+              }
+            }
+          }
+        }
+      }
+    },
+    "modelRanking": {
+      "description": "A ranking of model names.",
+      "$ref": "#/$defs/ranking",
+      "type": "object",
+      "properties": {
+        "top": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "properties": {
+              "name": {
+                "$ref": "#/$defs/modelName"
               }
             }
           }
@@ -202,7 +226,7 @@
           "description": "The skills that the agent called through the Skill tool or that the developer typed as a slash command."
         },
         "models": {
-          "$ref": "#/$defs/ranking",
+          "$ref": "#/$defs/modelRanking",
           "description": "The models of the assistant messages. Each assistant message counts once. Added in 1.2.0."
         }
       }
@@ -249,7 +273,7 @@
           "$ref": "#/$defs/tokens"
         },
         "models": {
-          "$ref": "#/$defs/ranking",
+          "$ref": "#/$defs/modelRanking",
           "description": "The models of the model responses. Each response counts once."
         }
       }

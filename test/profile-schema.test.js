@@ -7,7 +7,9 @@ import { test } from 'node:test';
 import {
   MAX_OWNER_NAME_LENGTH,
   MAX_TOP_NAMES,
+  MODEL_VENDOR_PATTERN,
   NAME_PATTERN,
+  OTHER_MODELS,
   SCHEMA_VERSION,
 } from '../skills/wrapped/scripts/build-profile.mjs';
 
@@ -84,10 +86,22 @@ test('refuses a command or skill ranking in the Codex CLI block', () => {
   assert.equal(validate({ ...PROFILE, codex: { ...PROFILE.codex, skills: ranking } }), false);
 });
 
-test('refuses a model name that holds free text', () => {
-  const models = { distinctNames: 1, top: [{ name: 'my model', uses: 1 }], uses: 1 };
+function withCodexModelName(name) {
+  const models = { distinctNames: 1, top: [{ name, uses: 1 }], uses: 1 };
 
-  assert.equal(validate({ ...PROFILE, codex: { ...PROFILE.codex, models } }), false);
+  return { ...PROFILE, codex: { ...PROFILE.codex, models } };
+}
+
+test('accepts the model names of known vendors and the other group', () => {
+  for (const name of ['claude-opus-4-5', 'gpt-5.6-sol', 'o3', 'codex-auto-review', 'other']) {
+    assert.ok(validate(withCodexModelName(name)), name);
+  }
+});
+
+test('refuses a model name of no known vendor or with free text', () => {
+  assert.equal(validate(withCodexModelName('acme-deploy-7')), false);
+  assert.equal(validate(withCodexModelName('gpt my model')), false);
+  assert.equal(validate(withCodexModelName('others')), false);
 });
 
 test('refuses an owner name that is empty, too long or holds a control character', () => {
@@ -118,6 +132,7 @@ test('agrees with the script on the version, the name pattern and the caps', () 
   assert.ok(SCHEMA.properties.schemaVersion.enum.includes(SCHEMA_VERSION));
   assert.ok(SCHEMA.$id.endsWith(`/${SCHEMA_VERSION}.json`), SCHEMA.$id);
   assert.equal(SCHEMA.$defs.name.pattern, NAME_PATTERN.source);
+  assert.equal(SCHEMA.$defs.modelName.pattern, `${MODEL_VENDOR_PATTERN.source}|^${OTHER_MODELS}$`);
   assert.equal(SCHEMA.$defs.ranking.properties.top.maxItems, MAX_TOP_NAMES);
   assert.equal(SCHEMA.properties.ownerName.maxLength, MAX_OWNER_NAME_LENGTH);
 });

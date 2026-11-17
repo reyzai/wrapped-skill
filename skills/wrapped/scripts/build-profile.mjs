@@ -25,6 +25,11 @@ export const NAME_PATTERN = /^[A-Za-z0-9][A-Za-z0-9_.:-]{0,99}$/u;
 
 export const MAX_TOP_NAMES = 10;
 
+// A model name uploads only when it starts with the prefix of a known vendor: Anthropic or OpenAI.
+// Any other name, such as a custom deployment, uploads as `other`. The schema holds the same rule.
+export const MODEL_VENDOR_PATTERN = /^(?:claude-|gpt-|chatgpt-|codex-|o[0-9])/u;
+export const OTHER_MODELS = 'other';
+
 // A counter ignores a new name past this bound. Real history held fewer than 30 names of a kind.
 const MAX_DISTINCT_NAMES = 1000;
 
@@ -35,7 +40,6 @@ const NEWLINE = 0x0a;
 const HOURS_PER_DAY = 24;
 const MS_PER_SECOND = 1000;
 const TRANSCRIPT_EXTENSION = '.jsonl';
-const ROLLOUT_PATTERN = /^rollout-.+\.jsonl$/u;
 
 const COMMAND_PATTERN = /^\/([A-Za-z0-9][\w.:-]*)(?:\s+([\s\S]*))?$/u;
 const BASH_MODE_PREFIX = '!';
@@ -159,7 +163,7 @@ class PromptTally {
     this.#days.add(typedAt.toDateString());
   }
 
-  toCounts() {
+  toBlockFields() {
     return {
       promptHistoryPeriod: this.#range.toPeriod(),
       prompts: this.#prompts,
@@ -171,6 +175,14 @@ class PromptTally {
   static countActiveDays(tallies) {
     return new Set(tallies.flatMap((tally) => [...tally.#days])).size;
   }
+}
+
+function toUploadedModelName(model) {
+  if (typeof model !== 'string' || !NAME_PATTERN.test(model)) {
+    return undefined;
+  }
+
+  return MODEL_VENDOR_PATTERN.test(model) ? model : OTHER_MODELS;
 }
 
 async function* readLines(path) {
@@ -240,7 +252,7 @@ async function listEntries(directory) {
 
 async function readClaudePromptHistory(claudeConfigDir, skills) {
   const commands = new NameCounter();
-  const prompts = new PromptTally();
+  const promptTally = new PromptTally();
 
   for await (const line of readLines(join(claudeConfigDir, 'history.jsonl'))) {
     const entry = parseRecord(line);
@@ -255,25 +267,25 @@ async function readClaudePromptHistory(claudeConfigDir, skills) {
       commands.count(command[1]);
     }
 
-    prompts.add(entry.display, entry.timestamp);
+    promptTally.add(entry.display, entry.timestamp);
   }
 
-  return { commands, prompts };
+  return { commands, promptTally };
 }
 
 // Codex CLI keeps no slash command in its history, and it writes `ts` in seconds.
 async function readCodexPromptHistory(codexHome) {
-  const prompts = new PromptTally();
+  const promptTally = new PromptTally();
 
   for await (const line of readLines(join(codexHome, 'history.jsonl'))) {
     const entry = parseRecord(line);
 
     if (typeof entry?.text === 'string' && Number.isFinite(entry.ts)) {
-      prompts.add(entry.text, entry.ts * MS_PER_SECOND);
+      promptTally.add(entry.text, entry.ts * MS_PER_SECOND);
     }
   }
 
-  return prompts;
+  return promptTally;
 }
 
 function toTokenCount(value) {
@@ -296,6 +308,40 @@ function addTokens(total, usage) {
     input: total.input + usage.input,
     output: total.output + usage.output,
   };
+}
+
+function subtractTokens(total, usage) {
+  return {
+    cacheCreationInput: total.cacheCreationInput - usage.cacheCreationInput,
+    cacheReadInput: total.cacheReadInput - usage.cacheReadInput,
+    input: total.input - usage.input,
+    output: total.output - usage.output,
+  };
+}
+
+// Each agent adds up its transcripts by the same rules. A transcript is one Claude Code session or
+// one Codex CLI thread.
+class TranscriptTally {
+  #models = new NameCounter();
+  #range = new TimeRange();
+  #sessions = 0;
+  #tokens = ZERO_TOKENS;
+
+  add(transcript) {
+    this.#sessions += Number(transcript.isSession);
+    this.#tokens = addTokens(this.#tokens, transcript.tokens);
+    this.#models.merge(transcript.models);
+    this.#range.merge(transcript.range);
+  }
+
+  toBlockFields() {
+    return {
+      transcriptPeriod: this.#range.toPeriod(),
+      sessions: this.#sessions,
+      tokens: this.#tokens,
+      models: this.#models.rank(),
+    };
+  }
 }
 
 function toText(message) {
@@ -372,7 +418,7 @@ async function readSession(transcripts) {
       const kept = usageByMessage.get(messageId);
 
       if (kept === undefined) {
-        models.count(record.message.model);
+        models.count(toUploadedModelName(record.message.model));
       }
 
       if (kept === undefined || usage.output >= kept.output) {
@@ -393,7 +439,7 @@ async function readSession(transcripts) {
   }
 
   return {
-    hasAssistantMessage: usageByMessage.size > 0,
+    isSession: usageByMessage.size > 0,
     models,
     range,
     skills,
@@ -437,25 +483,19 @@ async function listSessionTranscripts(projectDir) {
 
 async function readTranscripts(claudeConfigDir) {
   const projectsDir = join(claudeConfigDir, 'projects');
-  const models = new NameCounter();
   const skills = new NameCounter();
-  const range = new TimeRange();
-  let tokens = ZERO_TOKENS;
-  let sessions = 0;
+  const transcriptTally = new TranscriptTally();
 
   for (const project of await listEntries(projectsDir)) {
     for (const transcripts of await listSessionTranscripts(join(projectsDir, project.name))) {
       const session = await readSession(transcripts);
 
-      sessions += Number(session.hasAssistantMessage);
-      tokens = addTokens(tokens, session.tokens);
+      transcriptTally.add(session);
       skills.merge(session.skills);
-      models.merge(session.models);
-      range.merge(session.range);
     }
   }
 
-  return { models, range, sessions, skills, tokens };
+  return { skills, transcriptTally };
 }
 
 async function readClaudeCode(claudeConfigDir) {
@@ -463,16 +503,13 @@ async function readClaudeCode(claudeConfigDir) {
   const promptHistory = await readClaudePromptHistory(claudeConfigDir, transcripts.skills);
 
   return {
-    prompts: promptHistory.prompts,
-    usage: {
-      ...promptHistory.prompts.toCounts(),
+    block: {
+      ...promptHistory.promptTally.toBlockFields(),
       commands: promptHistory.commands.rank(),
-      transcriptPeriod: transcripts.range.toPeriod(),
-      sessions: transcripts.sessions,
-      tokens: transcripts.tokens,
+      ...transcripts.transcriptTally.toBlockFields(),
       skills: transcripts.skills.rank(),
-      models: transcripts.models.rank(),
     },
+    promptTally: promptHistory.promptTally,
   };
 }
 
@@ -491,16 +528,79 @@ function toCodexTokens(usage) {
   };
 }
 
-// Each thread has its own rollout file. A forked thread copies the records of its parent, but no
-// token count. A token count holds the running total of its thread, and Codex CLI sometimes writes
-// the same total twice.
+// Codex CLI writes the running token total of a thread in each `token_count` record, and sometimes
+// the same total twice. A thread that starts from the history of another thread starts its running
+// total at the last total of that history, which `total_token_usage` minus `last_token_usage` gives.
+// On a context overflow, Codex CLI writes a context fill: a total of the context window with no
+// input and no output. The running total then restarts from that fill.
+class ThreadTokens {
+  #models = new NameCounter();
+  #closedTokens = ZERO_TOKENS;
+  #startTokens = ZERO_TOKENS;
+  #lastTokens = ZERO_TOKENS;
+  #lastTotalTokens = 0;
+  #responses = 0;
+
+  addTokenCount(info, model) {
+    const total = info?.total_token_usage;
+    const totalTokens = toTokenCount(total?.total_tokens);
+    const hasNoWork =
+      toTokenCount(total?.input_tokens) === 0 && toTokenCount(total?.output_tokens) === 0;
+    const isContextFill = hasNoWork && totalTokens > 0;
+
+    if (isContextFill) {
+      this.#closedTokens = addTokens(this.#closedTokens, this.#countSegmentTokens());
+      this.#startTokens = ZERO_TOKENS;
+      this.#lastTokens = ZERO_TOKENS;
+      this.#lastTotalTokens = totalTokens;
+
+      return;
+    }
+
+    if (totalTokens <= this.#lastTotalTokens) {
+      return;
+    }
+
+    if (this.#responses === 0) {
+      this.#startTokens = subtractTokens(
+        toCodexTokens(total),
+        toCodexTokens(info.last_token_usage),
+      );
+    }
+
+    this.#responses += 1;
+    this.#models.count(toUploadedModelName(model));
+    this.#lastTokens = toCodexTokens(total);
+    this.#lastTotalTokens = totalTokens;
+  }
+
+  get hasResponse() {
+    return this.#responses > 0;
+  }
+
+  get models() {
+    return this.#models;
+  }
+
+  get tokens() {
+    return addTokens(this.#closedTokens, this.#countSegmentTokens());
+  }
+
+  #countSegmentTokens() {
+    return subtractTokens(this.#lastTokens, this.#startTokens);
+  }
+}
+
+// Each thread has its own rollout file. A fork copies the records of its parent first, and a
+// `thread_settings_applied` record with its own thread id ends the copy. An older Codex CLI writes
+// no such record, so a fork without one counts the token counts of the whole file.
 async function readRollout(rollout) {
-  const models = new NameCounter();
+  const fileTokens = new ThreadTokens();
+  const forkTokens = new ThreadTokens();
   const range = new TimeRange();
-  let isRootThread;
+  let threadMeta;
+  let hasForkEnd = false;
   let model;
-  let lastUsage;
-  let lastTotalTokens = 0;
 
   for await (const line of readLines(rollout)) {
     const record = parseRecord(line);
@@ -508,100 +608,101 @@ async function readRollout(rollout) {
 
     range.include(Date.parse(record?.timestamp));
 
-    // A fork also holds the `session_meta` of its parent, after its own. Codex CLI starts a subagent
-    // thread or an internal thread, such as a memory consolidation, inside another session.
-    if (record?.type === 'session_meta' && isRootThread === undefined) {
-      const source = payload?.source;
-
-      isRootThread = source?.subagent === undefined && source?.internal === undefined;
+    // A fork also holds the `session_meta` of its parent, after its own.
+    if (record?.type === 'session_meta' && threadMeta === undefined) {
+      threadMeta = payload;
     }
+
+    hasForkEnd ||=
+      threadMeta?.forked_from_id !== undefined &&
+      payload?.type === 'thread_settings_applied' &&
+      payload.thread_id === threadMeta.id;
 
     if (record?.type === 'turn_context') {
       model = payload?.model;
     }
 
-    const isTokenCount = record?.type === 'event_msg' && payload?.type === 'token_count';
-    const usage = isTokenCount ? payload.info?.total_token_usage : undefined;
-    const totalTokens = toTokenCount(usage?.total_tokens);
+    if (record?.type === 'event_msg' && payload?.type === 'token_count') {
+      fileTokens.addTokenCount(payload.info, model);
 
-    if (totalTokens > lastTotalTokens) {
-      models.count(model);
-      lastUsage = usage;
-      lastTotalTokens = totalTokens;
+      if (hasForkEnd) {
+        forkTokens.addTokenCount(payload.info, model);
+      }
     }
   }
 
+  const threadTokens = hasForkEnd ? forkTokens : fileTokens;
+
+  // Codex CLI starts a subagent thread or an internal thread, such as a memory consolidation,
+  // inside another session.
+  const isRootThread =
+    threadMeta?.source?.subagent === undefined && threadMeta?.source?.internal === undefined;
+
   return {
-    isSession: isRootThread !== false && lastTotalTokens > 0,
-    models,
+    isSession: isRootThread && threadTokens.hasResponse,
+    models: threadTokens.models,
     range,
-    tokens: toCodexTokens(lastUsage),
+    tokens: threadTokens.tokens,
   };
 }
 
-// Codex CLI writes `sessions/YYYY/MM/DD/rollout-*.jsonl`.
-async function listRollouts(directory) {
-  const rollouts = [];
-
+// Codex CLI writes `sessions/YYYY/MM/DD/rollout-*.jsonl`. The walk holds the entries of one folder
+// for each level, so it never holds a list of the whole history.
+async function* listRollouts(directory) {
   for (const entry of await listEntries(directory)) {
     const path = join(directory, entry.name);
 
     if (entry.isDirectory()) {
-      rollouts.push(...(await listRollouts(path)));
-    } else if (entry.isFile() && ROLLOUT_PATTERN.test(entry.name)) {
-      rollouts.push(path);
+      yield* listRollouts(path);
+    } else if (isTranscript(entry) && entry.name.startsWith('rollout-')) {
+      yield path;
     }
   }
+}
 
-  return rollouts;
+async function readRollouts(codexHome) {
+  const transcriptTally = new TranscriptTally();
+
+  for await (const rollout of listRollouts(join(codexHome, 'sessions'))) {
+    transcriptTally.add(await readRollout(rollout));
+  }
+
+  return transcriptTally;
 }
 
 async function readCodex(codexHome) {
-  const prompts = await readCodexPromptHistory(codexHome);
-  const models = new NameCounter();
-  const range = new TimeRange();
-  let tokens = ZERO_TOKENS;
-  let sessions = 0;
-
-  for (const rollout of await listRollouts(join(codexHome, 'sessions'))) {
-    const thread = await readRollout(rollout);
-
-    sessions += Number(thread.isSession);
-    tokens = addTokens(tokens, thread.tokens);
-    models.merge(thread.models);
-    range.merge(thread.range);
-  }
+  const promptTally = await readCodexPromptHistory(codexHome);
+  const transcriptTally = await readRollouts(codexHome);
 
   return {
-    prompts,
-    usage: {
-      ...prompts.toCounts(),
-      transcriptPeriod: range.toPeriod(),
-      sessions,
-      tokens,
-      models: models.rank(),
-    },
+    block: { ...promptTally.toBlockFields(), ...transcriptTally.toBlockFields() },
+    promptTally,
   };
 }
 
-function hasHistory(usage) {
-  return usage.promptHistoryPeriod !== null || usage.transcriptPeriod !== null;
+class NoHistoryError extends Error {}
+
+function hasHistory(block) {
+  return block.promptHistoryPeriod !== null || block.transcriptPeriod !== null;
 }
 
 async function buildProfile({ claudeConfigDir, codexHome }) {
   const claudeCode = await readClaudeCode(claudeConfigDir);
   const codex = await readCodex(codexHome);
-  const agents = { claudeCode: claudeCode.usage, codex: codex.usage };
-  const agentsWithHistory = Object.entries(agents).filter(([, usage]) => hasHistory(usage));
+  const hasClaudeCode = hasHistory(claudeCode.block);
+  const hasCodex = hasHistory(codex.block);
+
+  if (!hasClaudeCode && !hasCodex) {
+    throw new NoHistoryError(
+      'Found no Claude Code or Codex CLI history on this machine. The script made no profile.',
+    );
+  }
 
   return {
     schemaVersion: SCHEMA_VERSION,
-    activeDays: PromptTally.countActiveDays([claudeCode.prompts, codex.prompts]),
-    // The schema needs one agent block, so a machine with no history keeps the empty Claude Code
-    // block.
-    ...(agentsWithHistory.length === 0
-      ? { claudeCode: agents.claudeCode }
-      : Object.fromEntries(agentsWithHistory)),
+    activeDays: PromptTally.countActiveDays([claudeCode.promptTally, codex.promptTally]),
+    ...(hasClaudeCode && { claudeCode: claudeCode.block }),
+    ...(hasCodex && { codex: codex.block }),
   };
 }
 
@@ -755,24 +856,24 @@ if (import.meta.main) {
     codexHome: process.env.CODEX_HOME || join(homedir(), '.codex'),
   };
 
-  if (options.upload) {
-    try {
+  try {
+    if (options.upload) {
       await uploadProfile(historyDirs);
-    } catch (error) {
-      if (!(error instanceof UploadError)) {
-        throw error;
-      }
-
-      process.stderr.write(`${error.message}\n`);
-      process.exitCode = 1;
-    }
-  } else {
-    const payload = `${JSON.stringify(await buildProfile(historyDirs), null, 2)}\n`;
-
-    if (options.output === undefined) {
-      process.stdout.write(payload);
     } else {
-      await writeFile(options.output, payload);
+      const payload = `${JSON.stringify(await buildProfile(historyDirs), null, 2)}\n`;
+
+      if (options.output === undefined) {
+        process.stdout.write(payload);
+      } else {
+        await writeFile(options.output, payload);
+      }
     }
+  } catch (error) {
+    if (!(error instanceof UploadError || error instanceof NoHistoryError)) {
+      throw error;
+    }
+
+    process.stderr.write(`${error.message}\n`);
+    process.exitCode = 1;
   }
 }

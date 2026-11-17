@@ -22,15 +22,17 @@ node skills/wrapped/scripts/build-profile.mjs --output profile.json
 - The script reads `~/.claude`. Set `CLAUDE_CONFIG_DIR` to read another folder, as Claude Code does.
 - The script reads `~/.codex/history.jsonl` and `~/.codex/sessions/`. Set `CODEX_HOME` to read another folder, as Codex CLI does. It reads no other file in that folder.
 - The script prints the payload to stdout. `--output <path>` writes it to a file.
+- On a machine with no Claude Code and no Codex CLI history, the script prints an error, exits with code 1 and writes no payload.
 - The script reads each file line by line. It skips a line longer than 32 MiB.
-- The script holds one path for each transcript and session file, one entry for each active day, and at most 1000 names for each name list. For a Claude Code session, it also holds one entry for each assistant message and skill call.
+- The script holds one entry for each active day and at most 1000 names for each name list. For a Claude Code project, it holds the paths of its transcripts. For a Claude Code session, it holds one entry for each assistant message and skill call. It walks the Codex CLI session folders one folder at a time, so it never holds the paths of the whole history.
 - Skill and command names upload as the developer or the agent typed them. A name that does not match the schema pattern never uploads.
+- A model name uploads only when it starts with the prefix of a known vendor: `claude-` (Anthropic), or `gpt-`, `chatgpt-`, `codex-` or `o` and a digit, such as `o3` (OpenAI). Every other name, such as a custom deployment, counts under the one name `other`. The schema holds the same rule.
 
 ### What the numbers count
 
 Each agent has its own block in the payload: `claudeCode` and `codex`. The block is the mark of the agent, so each model, skill and command name belongs to the agent of its block.
 
-- A block is in the payload when its agent has at least one record. A machine with no history at all gets an empty `claudeCode` block, because the schema needs one block.
+- A block is in the payload when its agent has at least one record. The schema needs at least one block.
 - The top-level `activeDays` counts the local days with a prompt to any agent. A day with prompts to both agents counts once.
 
 #### Claude Code
@@ -49,10 +51,12 @@ The Codex numbers have the Claude Code definitions. Only the records differ.
 
 - `history.jsonl` gives `prompts`, `activeDays` and `promptsByHour`. `promptHistoryPeriod` covers them. Each record holds `text` and `ts`, in seconds. The rules for a prompt are the Claude Code rules.
 - The session files, `sessions/YYYY/MM/DD/rollout-*.jsonl`, give `sessions`, `tokens` and `models`. `transcriptPeriod` covers them.
-- A session is a root thread with at least one model response. A subagent thread, such as a spawned agent or a guardian review, has its own file. So has an internal thread, such as a memory consolidation. Its first `session_meta` record names a `subagent` or an `internal` source. Its tokens and models count, but it is no session of its own.
+- A session is a root thread with at least one model response of its own. A subagent thread, such as a spawned agent or a guardian review, has its own file. So has an internal thread, such as a memory consolidation. Its first `session_meta` record names a `subagent` or an `internal` source. Its tokens and models count, but it is no session of its own.
 - Sessions from the terminal, from the IDE extension and from `codex exec` all count. They share the `sessions/` folder.
 - A model response is a `token_count` record whose running total of the thread grew. Codex CLI sometimes writes the same total twice. The model of a response is the `model` of the last `turn_context` record before it.
-- The tokens of a thread are its last running total, `total_token_usage`. A forked thread copies the records of its parent, but no token count, so its total starts near zero.
+- The tokens of a thread are its last running total, `total_token_usage`, minus the total it started from. A new thread starts from zero.
+- A fork starts from the last total of its parent. Codex CLI copies the records of the parent into the fork file first, and a `thread_settings_applied` record with the fork's own thread id ends the copy. The script counts only the token counts after that record. The start is `total_token_usage` minus `last_token_usage` of the fork's first own response. A fork that the developer makes, with `/fork` or by going back in the conversation, gets its own session id, so it is a session of its own. A fork from an older Codex CLI has no such end record, so the script counts its whole file.
+- On a context overflow, Codex CLI writes a context fill: a `token_count` record with the size of the context window as its total, and no input and no output. The running total then starts again from that record. The script skips the fill, keeps the tokens before it, and adds the tokens after it.
 - OpenAI counts the cache reads and the cache writes in `input_tokens`. The script maps `cached_input_tokens` to `cacheReadInput`, `cache_write_input_tokens` to `cacheCreationInput`, and the rest of `input_tokens` to `input`. `output` is `output_tokens`, with the reasoning tokens in it, as Claude Code counts its thinking tokens.
 
 ### Schema versions
@@ -61,6 +65,7 @@ The Codex numbers have the Claude Code definitions. Only the records differ.
 
 - Each new field needs a new version in the `$id`, such as `1.1.0`.
 - A new field in a minor version is optional, so an older payload stays valid.
+- Until launch, our own site is the only reader. So a field that becomes optional, such as `claudeCode` in `1.2.0`, is a minor version. After launch, it needs a new major version.
 - In the new schema, the `schemaVersion` `const` becomes an `enum` of every accepted version.
 - A field that changes meaning or goes away needs a new major version.
 

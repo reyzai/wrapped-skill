@@ -2,7 +2,7 @@ import Ajv2020 from 'ajv/dist/2020.js';
 import addFormats from 'ajv-formats';
 import assert from 'node:assert/strict';
 import { execFile } from 'node:child_process';
-import { mkdtemp, readFile, rm, stat, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, readFile, rm, stat, writeFile } from 'node:fs/promises';
 import { createServer } from 'node:http';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -63,13 +63,41 @@ async function createMachine(context, gitConfig = '[user]\n\tname = Ada Lovelace
   await writeFile(gitConfigPath, gitConfig);
   context.after(() => rm(home, { force: true, recursive: true }));
 
-  return { gitConfigPath, home, uploadsPath: join(home, 'config', 'reyz-wrapped', 'uploads.json') };
+  return {
+    claudeConfigDir: HISTORY,
+    gitConfigPath,
+    home,
+    samplePath: join(home, 'config', 'reyz-wrapped', 'sample.json'),
+    uploadsPath: join(home, 'config', 'reyz-wrapped', 'uploads.json'),
+  };
 }
 
-async function upload(machine, site, claudeConfigDir = HISTORY) {
-  return runScript(process.execPath, [SCRIPT, '--upload'], {
+async function createMachineWithPrompts(context, displays) {
+  const machine = await createMachine(context);
+  const claudeConfigDir = join(machine.home, 'claude');
+  const entries = displays.map((display, index) =>
+    JSON.stringify({ display, pastedContents: {}, timestamp: 1790834400000 + index * 60_000 }),
+  );
+
+  await mkdir(claudeConfigDir);
+  await writeFile(join(claudeConfigDir, 'history.jsonl'), `${entries.join('\n')}\n`);
+
+  return { ...machine, claudeConfigDir };
+}
+
+async function sample(machine) {
+  return runScript(process.execPath, [SCRIPT, '--sample'], {
     env: {
-      CLAUDE_CONFIG_DIR: claudeConfigDir,
+      CLAUDE_CONFIG_DIR: machine.claudeConfigDir,
+      XDG_CONFIG_HOME: join(machine.home, 'config'),
+    },
+  });
+}
+
+async function upload(machine, site, extraArgs = []) {
+  return runScript(process.execPath, [SCRIPT, '--upload', ...extraArgs], {
+    env: {
+      CLAUDE_CONFIG_DIR: machine.claudeConfigDir,
       GIT_CONFIG_GLOBAL: machine.gitConfigPath,
       GIT_CONFIG_NOSYSTEM: '1',
       HOME: machine.home,
@@ -164,8 +192,9 @@ test('a machine with no global git user name uploads no owner name', async (cont
 test('a machine with no history uploads nothing and exits with an error', async (context) => {
   const machine = await createMachine(context);
   const site = await startSite(context, [201]);
+  const noHistory = { ...machine, claudeConfigDir: join(machine.home, 'no-claude') };
 
-  await assert.rejects(upload(machine, site, join(machine.home, 'no-claude')), (error) => {
+  await assert.rejects(upload(noHistory, site), (error) => {
     assert.equal(error.code, 1);
     assert.match(error.stderr, /^Found no Claude Code or Codex CLI history/u);
 
@@ -173,4 +202,144 @@ test('a machine with no history uploads nothing and exits with an error', async 
   });
 
   assert.deepEqual(site.requests, []);
+});
+
+test('a plain upload sends no quotes', async (context) => {
+  const machine = await createMachine(context);
+  const site = await startSite(context, [201]);
+
+  await upload(machine, site);
+
+  assert.deepEqual(site.requests[0].body.claudeCode.quotes, { frustrated: [], repeated: [] });
+});
+
+test('an upload sends the quotes the agent picked from the sample and forgets the sample', async (context) => {
+  const machine = await createMachineWithPrompts(context, [
+    'run the tests',
+    'fix it',
+    'run the tests',
+    'WHAT IS THIS',
+    'fix it',
+    'why?!',
+    'run the tests',
+  ]);
+
+  const site = await startSite(context, [201]);
+
+  const { stdout } = await sample(machine);
+
+  await upload(machine, site, ['--pick', '1,4']);
+
+  const [request] = site.requests;
+
+  assert.equal(
+    stdout,
+    [
+      'Repeated prompts:',
+      '1. (typed 3 times) run the tests',
+      '2. (typed 2 times) fix it',
+      'Frustrated prompts:',
+      '3. why?!',
+      '4. WHAT IS THIS',
+      '',
+    ].join('\n'),
+  );
+  assert.deepEqual(request.body.claudeCode.quotes, {
+    frustrated: ['WHAT IS THIS'],
+    repeated: [{ text: 'run the tests', uses: 3 }],
+  });
+  assert.ok(validate(request.body), JSON.stringify(validate.errors));
+  await assert.rejects(stat(machine.samplePath), { code: 'ENOENT' });
+});
+
+test('an upload keeps a masked quote as the sample showed it', async (context) => {
+  const prompt = 'mail dev@example.com now';
+  const machine = await createMachineWithPrompts(context, [prompt, prompt]);
+  const site = await startSite(context, [201]);
+
+  const { stdout } = await sample(machine);
+
+  await upload(machine, site, ['--pick', '1']);
+
+  assert.equal(stdout, 'Repeated prompts:\n1. (typed 2 times) mail [email] now\n');
+  assert.deepEqual(site.requests[0].body.claudeCode.quotes, {
+    frustrated: [],
+    repeated: [{ text: 'mail [email] now', uses: 2 }],
+  });
+});
+
+test('an edited sample file uploads nothing new', async (context) => {
+  const machine = await createMachineWithPrompts(context, [
+    'run the tests',
+    'run the tests',
+    'why?!',
+  ]);
+  const site = await startSite(context, [201]);
+
+  await sample(machine);
+
+  const candidates = [
+    { kind: 'repeated', text: 'run the tests', uses: 999_999 },
+    { kind: 'frustrated', text: 'any text the agent wrote' },
+  ];
+
+  await writeFile(machine.samplePath, JSON.stringify({ candidates }));
+
+  const { stderr } = await upload(machine, site, ['--pick', '1,2']);
+
+  assert.deepEqual(site.requests[0].body.claudeCode.quotes, {
+    frustrated: [],
+    repeated: [{ text: 'run the tests', uses: 2 }],
+  });
+  assert.match(stderr, /Quote 2 is not in the history now/u);
+});
+
+for (const { name, pick, message } of [
+  { message: /no quote 3/u, name: 'a number past the sample', pick: '3' },
+  { message: /picked twice/u, name: 'a number picked twice', pick: '1,1' },
+  { message: /by their numbers/u, name: 'text', pick: 'run the tests' },
+  { message: /by their numbers/u, name: 'an empty pick', pick: '' },
+]) {
+  test(`an upload refuses ${name} as a pick and sends nothing`, async (context) => {
+    const machine = await createMachineWithPrompts(context, ['fix it', 'fix it', 'why?!']);
+    const site = await startSite(context, []);
+
+    await sample(machine);
+
+    await assert.rejects(upload(machine, site, ['--pick', pick]), (error) => {
+      assert.equal(error.code, 1);
+      assert.match(error.stderr, message);
+
+      return true;
+    });
+
+    assert.equal(site.requests.length, 0);
+  });
+}
+
+test('an upload refuses more than five quotes of a kind', async (context) => {
+  const prompts = ['one', 'two', 'three', 'four', 'five', 'six'].map((word) => `say ${word}`);
+  const machine = await createMachineWithPrompts(context, [...prompts, ...prompts]);
+  const site = await startSite(context, []);
+
+  await sample(machine);
+
+  await assert.rejects(upload(machine, site, ['--pick', '1,2,3,4,5,6']), (error) => {
+    assert.match(error.stderr, /at most 5 quotes of each kind/u);
+
+    return true;
+  });
+
+  assert.equal(site.requests.length, 0);
+});
+
+test('an upload refuses a pick when no sample exists', async (context) => {
+  const machine = await createMachine(context);
+  const site = await startSite(context, []);
+
+  await assert.rejects(upload(machine, site, ['--pick', '1']), (error) => {
+    assert.match(error.stderr, /Run the script with --sample first/u);
+
+    return true;
+  });
 });

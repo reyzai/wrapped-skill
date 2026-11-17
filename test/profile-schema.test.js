@@ -12,6 +12,8 @@ import {
   OTHER_MODELS,
   SCHEMA_VERSION,
 } from '../skills/wrapped/scripts/build-profile.mjs';
+import { MAX_PICKED_QUOTES } from '../skills/wrapped/scripts/quotes.mjs';
+import { MAX_QUOTE_LENGTH, QUOTE_PATTERN } from '../skills/wrapped/scripts/scrub-quote.mjs';
 
 const SCHEMA = JSON.parse(
   await readFile(new URL('../schema/profile.schema.json', import.meta.url)),
@@ -32,6 +34,16 @@ const PROFILE = {
     skills: { distinctNames: 1, top: [{ name: 'anthropic-skills:docx', uses: 3 }], uses: 3 },
     tokens: { cacheCreationInput: 450, cacheReadInput: 6900, input: 118, output: 300 },
     transcriptPeriod: { end: '2026-10-02', start: '2026-10-01' },
+    repeatedPrompts: 1,
+    promptsWithPlease: 1,
+    promptsWithThanks: 0,
+    promptsWithSwearWord: 1,
+    stops: { interrupts: 2, rejections: 1, worstDay: { day: '2026-10-02', stops: 3 } },
+    agentPhrases: { absolutelyRight: 1, apologies: 2 },
+    quotes: {
+      frustrated: ['why is this still red?!'],
+      repeated: [{ text: 'run the tests', uses: 2 }],
+    },
   },
   codex: {
     activeDays: 2,
@@ -44,8 +56,22 @@ const PROFILE = {
     transcriptPeriod: { end: '2026-10-03', start: '2026-10-01' },
   },
   ownerName: 'Ada Lovelace',
-  schemaVersion: '1.2.0',
+  schemaVersion: '1.3.0',
 };
+
+const FIELDS_ADDED_IN_1_3_0 = [
+  'repeatedPrompts',
+  'promptsWithPlease',
+  'promptsWithThanks',
+  'promptsWithSwearWord',
+  'stops',
+  'agentPhrases',
+  'quotes',
+];
+
+function withQuotes(quotes) {
+  return { ...PROFILE, claudeCode: { ...PROFILE.claudeCode, quotes } };
+}
 
 function withSkillName(name) {
   const skills = { distinctNames: 1, top: [{ name, uses: 1 }], uses: 1 };
@@ -57,9 +83,76 @@ test('accepts a complete profile', () => {
   assert.ok(validate(PROFILE), JSON.stringify(validate.errors));
 });
 
+test('accepts a 1.2.0 profile with no counts and no quotes of 1.3.0', () => {
+  const claudeCode = Object.fromEntries(
+    Object.entries(PROFILE.claudeCode).filter(([field]) => !FIELDS_ADDED_IN_1_3_0.includes(field)),
+  );
+
+  assert.ok(
+    validate({ ...PROFILE, claudeCode, schemaVersion: '1.2.0' }),
+    JSON.stringify(validate.errors),
+  );
+});
+
+test('refuses the counts and the quotes of 1.3.0 in the Codex CLI block', () => {
+  for (const field of FIELDS_ADDED_IN_1_3_0) {
+    const codex = { ...PROFILE.codex, [field]: PROFILE.claudeCode[field] };
+
+    assert.equal(validate({ ...PROFILE, codex }), false, field);
+  }
+});
+
+test('refuses a quote over the length cap', () => {
+  const text = 'a'.repeat(MAX_QUOTE_LENGTH + 1);
+
+  assert.equal(validate(withQuotes({ frustrated: [text], repeated: [] })), false);
+  assert.equal(validate(withQuotes({ frustrated: [], repeated: [{ text, uses: 2 }] })), false);
+});
+
+test('refuses more quotes of a kind than the agent may pick', () => {
+  const frustrated = Array.from({ length: MAX_PICKED_QUOTES + 1 }, (_, index) => `why ${index}`);
+
+  assert.equal(validate(withQuotes({ frustrated, repeated: [] })), false);
+});
+
+test('refuses a quote that holds an email, a URL or a path', () => {
+  for (const text of ['mail dev@example.com', 'open https://example.com', 'fix src/cart.ts']) {
+    assert.equal(validate(withQuotes({ frustrated: [text], repeated: [] })), false, text);
+  }
+});
+
+test('refuses a quote with a fullwidth sign, a format character or a C1 control', () => {
+  const texts = [
+    'mail dev＠example.com',
+    'see ／etc',
+    'C：＼x',
+    'zero\u200Bw',
+    'bidi \u202E',
+    'c1 \u0085 x',
+  ];
+
+  for (const text of texts) {
+    assert.equal(validate(withQuotes({ frustrated: [text], repeated: [] })), false, text);
+  }
+});
+
+test('counts the quote length in code points', () => {
+  const text = `${'go '.repeat(20)}${'😀'.repeat(20)}`;
+
+  assert.ok(
+    validate(withQuotes({ frustrated: [text], repeated: [] })),
+    JSON.stringify(validate.errors),
+  );
+});
+
 test('accepts a 1.0.0 profile with no owner name', () => {
   const { activeDays: _activeDays, codex: _codex, ownerName: _ownerName, ...profile } = PROFILE;
-  const { models: _models, ...claudeCode } = PROFILE.claudeCode;
+
+  const claudeCode = Object.fromEntries(
+    Object.entries(PROFILE.claudeCode).filter(
+      ([field]) => field !== 'models' && !FIELDS_ADDED_IN_1_3_0.includes(field),
+    ),
+  );
 
   assert.ok(
     validate({ ...profile, claudeCode, schemaVersion: '1.0.0' }),
@@ -135,4 +228,11 @@ test('agrees with the script on the version, the name pattern and the caps', () 
   assert.equal(SCHEMA.$defs.modelName.pattern, `${MODEL_VENDOR_PATTERN.source}|^${OTHER_MODELS}$`);
   assert.equal(SCHEMA.$defs.ranking.properties.top.maxItems, MAX_TOP_NAMES);
   assert.equal(SCHEMA.properties.ownerName.maxLength, MAX_OWNER_NAME_LENGTH);
+  assert.equal(SCHEMA.$defs.quote.maxLength, MAX_QUOTE_LENGTH);
+  assert.equal(
+    SCHEMA.$defs.quote.pattern,
+    QUOTE_PATTERN.source.replace('[^', String.raw`[^\u0000-\u001f\u007f`),
+  );
+  assert.equal(SCHEMA.$defs.quotes.properties.repeated.maxItems, MAX_PICKED_QUOTES);
+  assert.equal(SCHEMA.$defs.quotes.properties.frustrated.maxItems, MAX_PICKED_QUOTES);
 });

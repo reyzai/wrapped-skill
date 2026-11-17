@@ -1,12 +1,21 @@
 import { execFile } from 'node:child_process';
-import { createReadStream } from 'node:fs';
-import { mkdir, readdir, readFile, writeFile } from 'node:fs/promises';
+import { mkdir, readdir, readFile, rm, writeFile } from 'node:fs/promises';
 import { homedir } from 'node:os';
 import { basename, dirname, join } from 'node:path';
 import { parseArgs, promisify } from 'node:util';
 
+import { COMMAND_PATTERN, hashPrompt, isPrompt, parseRecord, readLines } from './history.mjs';
+import {
+  describeSample,
+  PickError,
+  pickQuotes,
+  readQuoteSample,
+  SWEAR_WORD_PATTERN,
+} from './quotes.mjs';
+import { isControlCharacter } from './scrub-quote.mjs';
+
 // The `$id` of `schema/profile.schema.json` holds the same version.
-export const SCHEMA_VERSION = '1.2.0';
+export const SCHEMA_VERSION = '1.3.0';
 
 // The schema holds the same cap.
 export const MAX_OWNER_NAME_LENGTH = 100;
@@ -16,8 +25,6 @@ const UPLOAD_TIMEOUT_MS = 30_000;
 const CREATED = 201;
 const NO_CONTENT = 204;
 const NOT_FOUND = 404;
-const LAST_C0_CONTROL = 0x1f;
-const DELETE = 0x7f;
 
 // People write skill and command names. Each name leaves the machine as typed. The schema holds
 // the same pattern.
@@ -33,22 +40,35 @@ export const OTHER_MODELS = 'other';
 // A counter ignores a new name past this bound. Real history held fewer than 30 names of a kind.
 const MAX_DISTINCT_NAMES = 1000;
 
-// The reader skips a longer line. The longest line in real history was 4 MiB.
-const MAX_LINE_BYTES = 32 * 1024 * 1024;
-
-const NEWLINE = 0x0a;
 const HOURS_PER_DAY = 24;
 const MS_PER_SECOND = 1000;
 const TRANSCRIPT_EXTENSION = '.jsonl';
 
-const COMMAND_PATTERN = /^\/([A-Za-z0-9][\w.:-]*)(?:\s+([\s\S]*))?$/u;
-const BASH_MODE_PREFIX = '!';
+// The set keeps one hash for each distinct prompt. It ignores a new prompt past this bound.
+const MAX_DISTINCT_PROMPTS = 100_000;
+
+const PLEASE_PATTERN = /\b(?:please|pls|plz)\b/iu;
+const THANKS_PATTERN = /\b(?:thanks|thank you|thx)\b/iu;
 
 // Claude Code writes the slash command that the developer typed in this tag.
 const TYPED_COMMAND_PATTERN = /<command-name>\/([^<]+)<\/command-name>/u;
 
 // Claude Code writes the text of a skill in a meta record that starts with this prefix.
 const SKILL_TEXT_PREFIX = 'Base directory for this skill';
+
+// Claude Code writes `[Request interrupted by user]` when the user stops a turn, and adds
+// ` for tool use]` when the stop ends a tool call.
+const INTERRUPT_PREFIX = '[Request interrupted by user';
+
+// Claude Code answers a tool call that the user denied with one of these error results. A denial
+// by the auto mode classifier or a safety check starts with `Permission for this`.
+const REJECTION_PREFIXES = [
+  "The user doesn't want to proceed with this tool use",
+  "The user doesn't want to take this action",
+];
+
+const ABSOLUTELY_RIGHT_PATTERN = /\byou(?:['’]re| are) absolutely right\b/iu;
+const APOLOGY_PATTERN = /\b(?:i apologi[sz]e|my apologies|sorry)\b/iu;
 
 const ZERO_TOKENS = Object.freeze({
   cacheCreationInput: 0,
@@ -101,6 +121,14 @@ class NameCounter {
   }
 }
 
+function toLocalDay(time) {
+  const date = new Date(time);
+  const month = String(date.getMonth() + 1).padStart(2, '0');
+  const day = String(date.getDate()).padStart(2, '0');
+
+  return `${date.getFullYear()}-${month}-${day}`;
+}
+
 class TimeRange {
   #firstAt = Infinity;
   #lastAt = -Infinity;
@@ -123,17 +151,9 @@ class TimeRange {
     }
 
     return {
-      end: TimeRange.#toLocalDay(this.#lastAt),
-      start: TimeRange.#toLocalDay(this.#firstAt),
+      end: toLocalDay(this.#lastAt),
+      start: toLocalDay(this.#firstAt),
     };
-  }
-
-  static #toLocalDay(time) {
-    const date = new Date(time);
-    const month = String(date.getMonth() + 1).padStart(2, '0');
-    const day = String(date.getDate()).padStart(2, '0');
-
-    return `${date.getFullYear()}-${month}-${day}`;
   }
 }
 
@@ -145,22 +165,34 @@ class PromptTally {
   #promptsByHour = Array.from({ length: HOURS_PER_DAY }, () => 0);
   #prompts = 0;
   #range = new TimeRange();
+  #promptHashes = new Set();
+  #repeatedPrompts = 0;
+  #promptsWithPlease = 0;
+  #promptsWithThanks = 0;
+  #promptsWithSwearWord = 0;
 
   add(text, time) {
     this.#range.include(time);
 
-    const command = COMMAND_PATTERN.exec(text);
-    const isBareCommand = command !== null && (command[2] ?? '').trim() === '';
-
-    if (isBareCommand || text.startsWith(BASH_MODE_PREFIX)) {
+    if (!isPrompt(text)) {
       return;
     }
 
     const typedAt = new Date(time);
+    const promptHash = hashPrompt(text);
+
+    if (this.#promptHashes.has(promptHash)) {
+      this.#repeatedPrompts += 1;
+    } else if (this.#promptHashes.size < MAX_DISTINCT_PROMPTS) {
+      this.#promptHashes.add(promptHash);
+    }
 
     this.#prompts += 1;
     this.#promptsByHour[typedAt.getHours()] += 1;
     this.#days.add(typedAt.toDateString());
+    this.#promptsWithPlease += Number(PLEASE_PATTERN.test(text));
+    this.#promptsWithThanks += Number(THANKS_PATTERN.test(text));
+    this.#promptsWithSwearWord += Number(SWEAR_WORD_PATTERN.test(text));
   }
 
   toBlockFields() {
@@ -169,6 +201,16 @@ class PromptTally {
       prompts: this.#prompts,
       activeDays: this.#days.size,
       promptsByHour: this.#promptsByHour,
+    };
+  }
+
+  // Only the Claude Code block carries these counts so far.
+  toWordFields() {
+    return {
+      repeatedPrompts: this.#repeatedPrompts,
+      promptsWithPlease: this.#promptsWithPlease,
+      promptsWithThanks: this.#promptsWithThanks,
+      promptsWithSwearWord: this.#promptsWithSwearWord,
     };
   }
 
@@ -183,59 +225,6 @@ function toUploadedModelName(model) {
   }
 
   return MODEL_VENDOR_PATTERN.test(model) ? model : OTHER_MODELS;
-}
-
-async function* readLines(path) {
-  let pieces = [];
-  let pendingBytes = 0;
-
-  try {
-    for await (const chunk of createReadStream(path)) {
-      let start = 0;
-      let end = chunk.indexOf(NEWLINE);
-
-      while (end !== -1) {
-        if (pendingBytes + end - start <= MAX_LINE_BYTES) {
-          pieces.push(chunk.subarray(start, end));
-
-          yield Buffer.concat(pieces).toString('utf8');
-        }
-
-        pieces = [];
-        pendingBytes = 0;
-        start = end + 1;
-        end = chunk.indexOf(NEWLINE, start);
-      }
-
-      const rest = chunk.subarray(start);
-
-      pendingBytes += rest.length;
-
-      if (pendingBytes > MAX_LINE_BYTES) {
-        pieces = [];
-      } else {
-        pieces.push(rest);
-      }
-    }
-  } catch (error) {
-    if (error.code === 'ENOENT') {
-      return;
-    }
-
-    throw error;
-  }
-
-  if (pendingBytes > 0 && pendingBytes <= MAX_LINE_BYTES) {
-    yield Buffer.concat(pieces).toString('utf8');
-  }
-}
-
-function parseRecord(line) {
-  try {
-    return JSON.parse(line);
-  } catch {
-    return undefined;
-  }
 }
 
 async function listEntries(directory) {
@@ -357,6 +346,130 @@ function toText(message) {
     .join('');
 }
 
+// A rejection ends the turn with an interrupt record too. That record counts as the rejection only.
+class StopCounter {
+  #interrupts = 0;
+  #rejections = 0;
+  #stopsByDay = new Map();
+  #countedUuids = new Set();
+  #followsRejection = false;
+
+  count(record) {
+    const isTurn = record?.type === 'user' || record?.type === 'assistant';
+
+    if (!isTurn || record.isSidechain === true) {
+      return;
+    }
+
+    const blocks = Array.isArray(record.message?.content) ? record.message.content : [];
+    const rejections =
+      record.type === 'user' ? blocks.filter((block) => this.#isRejection(block)).length : 0;
+
+    const interrupts = Number(
+      record.type === 'user' &&
+        !this.#followsRejection &&
+        toText(record.message).startsWith(INTERRUPT_PREFIX),
+    );
+
+    this.#followsRejection = rejections > 0;
+
+    const hasUuid = typeof record.uuid === 'string';
+    const time = Date.parse(record.timestamp);
+
+    // A copied record repeats the uuid of its source.
+    if (rejections + interrupts === 0 || (hasUuid && this.#countedUuids.has(record.uuid))) {
+      return;
+    }
+
+    if (hasUuid) {
+      this.#countedUuids.add(record.uuid);
+    }
+
+    this.#interrupts += interrupts;
+    this.#rejections += rejections;
+
+    if (Number.isFinite(time)) {
+      this.#addDay(toLocalDay(time), rejections + interrupts);
+    }
+  }
+
+  merge(counter) {
+    this.#interrupts += counter.#interrupts;
+    this.#rejections += counter.#rejections;
+
+    for (const [day, stops] of counter.#stopsByDay) {
+      this.#addDay(day, stops);
+    }
+  }
+
+  toStops() {
+    const [worstDay] = [...this.#stopsByDay]
+      .map(([day, stops]) => ({ day, stops }))
+      .toSorted((left, right) => right.stops - left.stops || left.day.localeCompare(right.day));
+
+    return {
+      interrupts: this.#interrupts,
+      rejections: this.#rejections,
+      worstDay: worstDay ?? null,
+    };
+  }
+
+  #addDay(day, stops) {
+    this.#stopsByDay.set(day, (this.#stopsByDay.get(day) ?? 0) + stops);
+  }
+
+  #isRejection(block) {
+    if (block?.type !== 'tool_result' || block.is_error !== true) {
+      return false;
+    }
+
+    const text = typeof block.content === 'string' ? block.content : toText(block);
+
+    return REJECTION_PREFIXES.some((prefix) => text.startsWith(prefix));
+  }
+}
+
+// Counts each assistant message of the main thread once, by its message id.
+class AgentPhraseCounter {
+  #absolutelyRightIds = new Set();
+  #apologyIds = new Set();
+  #absolutelyRight = 0;
+  #apologies = 0;
+
+  count(record) {
+    const messageId = record?.message?.id;
+    const isMainMessage = record?.type === 'assistant' && record.isSidechain !== true;
+
+    if (!isMainMessage || typeof messageId !== 'string') {
+      return;
+    }
+
+    const text = toText(record.message);
+
+    if (ABSOLUTELY_RIGHT_PATTERN.test(text)) {
+      this.#absolutelyRightIds.add(messageId);
+    }
+
+    if (APOLOGY_PATTERN.test(text)) {
+      this.#apologyIds.add(messageId);
+    }
+  }
+
+  merge(counter) {
+    const phrases = counter.toPhrases();
+
+    this.#absolutelyRight += phrases.absolutelyRight;
+    this.#apologies += phrases.apologies;
+  }
+
+  toPhrases() {
+    return {
+      absolutelyRight: this.#absolutelyRight + this.#absolutelyRightIds.size,
+      apologies: this.#apologies + this.#apologyIds.size,
+    };
+  }
+}
+
 function toTypedCommand(record) {
   const isTyped = record?.type === 'user' && record.isMeta !== true && record.isSidechain !== true;
 
@@ -384,13 +497,15 @@ async function readSession(transcripts) {
   // Claude Code writes one record for each content block of a message. A forked subagent copies
   // the records of its parent. Each copy repeats the message id with a usage snapshot. The last
   // snapshot holds the most output tokens.
-  // The map and the set hold one entry for each message and skill call of one session. Thus they
-  // do not grow with the whole history.
+  // The maps and the sets hold one entry for each message, skill call and stop of one session.
+  // Thus they do not grow with the whole history.
   const usageByMessage = new Map();
   const skillCallIds = new Set();
   const models = new NameCounter();
   const skills = new NameCounter();
   const range = new TimeRange();
+  const stops = new StopCounter();
+  const agentPhrases = new AgentPhraseCounter();
 
   for (const transcript of transcripts) {
     let previousCommand;
@@ -407,6 +522,8 @@ async function readSession(transcripts) {
       }
 
       previousCommand = toTypedCommand(record);
+      stops.count(record);
+      agentPhrases.count(record);
 
       const messageId = record?.message?.id;
 
@@ -439,10 +556,12 @@ async function readSession(transcripts) {
   }
 
   return {
+    agentPhrases,
     isSession: usageByMessage.size > 0,
     models,
     range,
     skills,
+    stops,
     tokens: [...usageByMessage.values()].reduce(addTokens, ZERO_TOKENS),
   };
 }
@@ -485,6 +604,8 @@ async function readTranscripts(claudeConfigDir) {
   const projectsDir = join(claudeConfigDir, 'projects');
   const skills = new NameCounter();
   const transcriptTally = new TranscriptTally();
+  const stops = new StopCounter();
+  const agentPhrases = new AgentPhraseCounter();
 
   for (const project of await listEntries(projectsDir)) {
     for (const transcripts of await listSessionTranscripts(join(projectsDir, project.name))) {
@@ -492,10 +613,12 @@ async function readTranscripts(claudeConfigDir) {
 
       transcriptTally.add(session);
       skills.merge(session.skills);
+      stops.merge(session.stops);
+      agentPhrases.merge(session.agentPhrases);
     }
   }
 
-  return { skills, transcriptTally };
+  return { agentPhrases, skills, stops, transcriptTally };
 }
 
 async function readClaudeCode(claudeConfigDir) {
@@ -506,8 +629,11 @@ async function readClaudeCode(claudeConfigDir) {
     block: {
       ...promptHistory.promptTally.toBlockFields(),
       commands: promptHistory.commands.rank(),
+      ...promptHistory.promptTally.toWordFields(),
       ...transcripts.transcriptTally.toBlockFields(),
       skills: transcripts.skills.rank(),
+      stops: transcripts.stops.toStops(),
+      agentPhrases: transcripts.agentPhrases.toPhrases(),
     },
     promptTally: promptHistory.promptTally,
   };
@@ -708,13 +834,6 @@ async function buildProfile({ claudeConfigDir, codexHome }) {
 
 class UploadError extends Error {}
 
-// The schema refuses these characters in the owner name.
-function isControlCharacter(character) {
-  const codePoint = character.codePointAt(0);
-
-  return codePoint <= LAST_C0_CONTROL || codePoint === DELETE;
-}
-
 // Git exits with an error when the name is not set, and the spawn fails when git is missing.
 // Both give no owner name.
 async function readOwnerName() {
@@ -730,13 +849,13 @@ async function readOwnerName() {
 }
 
 // The user config folder, so that a new install of the skill keeps the saved upload tokens.
-function getUploadsPath() {
+function getConfigDir() {
   const configHome =
     process.platform === 'win32'
       ? process.env.APPDATA || join(homedir(), 'AppData', 'Roaming')
       : process.env.XDG_CONFIG_HOME || join(homedir(), '.config');
 
-  return join(configHome, 'reyz-wrapped', 'uploads.json');
+  return join(configHome, 'reyz-wrapped');
 }
 
 // The file maps each site origin to the slug and the upload token of its profile.
@@ -752,10 +871,11 @@ async function readUploads(uploadsPath) {
   }
 }
 
-// Only the owner can read the file, because the upload token in it replaces the profile.
-async function saveUploads(uploadsPath, uploads) {
-  await mkdir(dirname(uploadsPath), { mode: 0o700, recursive: true });
-  await writeFile(uploadsPath, `${JSON.stringify(uploads, null, 2)}\n`, { mode: 0o600 });
+// Only the owner can read the file. An upload token replaces the profile, and a sample holds
+// prompts.
+async function writePrivateJson(path, value) {
+  await mkdir(dirname(path), { mode: 0o700, recursive: true });
+  await writeFile(path, `${JSON.stringify(value, null, 2)}\n`, { mode: 0o600 });
 }
 
 function describeRefusal(status, uploadsPath) {
@@ -821,22 +941,69 @@ async function sendProfile({ body, origin, saved, uploadsPath }) {
   return { slug, uploadToken };
 }
 
+// Prints the sample for the agent and saves it. The pick reads the saved sample to map each number
+// to the text that the agent saw.
+async function writeSample(claudeConfigDir) {
+  const candidates = await readQuoteSample(claudeConfigDir);
+
+  await writePrivateJson(join(getConfigDir(), 'sample.json'), { candidates });
+
+  process.stdout.write(describeSample(candidates));
+}
+
+async function readSample(samplePath) {
+  try {
+    const { candidates } = JSON.parse(await readFile(samplePath, 'utf8'));
+
+    return Array.isArray(candidates) ? candidates : [];
+  } catch (error) {
+    if (error.code === 'ENOENT') {
+      throw new PickError('No sample to pick from. Run the script with --sample first.');
+    }
+
+    throw error;
+  }
+}
+
 // Prints the story link only. The upload token stays in the file, out of the agent transcript.
-async function uploadProfile(historyDirs) {
+// The quotes come from the Claude Code history, so they join the Claude Code block.
+async function uploadProfile(historyDirs, pick) {
   const origin = new URL(process.env.REYZ_WRAPPED_ORIGIN || DEFAULT_ORIGIN).origin;
-  const uploadsPath = getUploadsPath();
+  const uploadsPath = join(getConfigDir(), 'uploads.json');
+  const samplePath = join(getConfigDir(), 'sample.json');
+
+  const { quotes, skippedNumbers } =
+    pick === undefined
+      ? { quotes: { frustrated: [], repeated: [] }, skippedNumbers: [] }
+      : pickQuotes(
+          pick,
+          await readSample(samplePath),
+          await readQuoteSample(historyDirs.claudeConfigDir),
+        );
+
+  for (const number of skippedNumbers) {
+    process.stderr.write(`Quote ${number} is not in the history now, so it does not upload.\n`);
+  }
+
   const uploads = await readUploads(uploadsPath);
   const ownerName = await readOwnerName();
-  const profile = { ...(await buildProfile(historyDirs)), ownerName };
+  const profile = await buildProfile(historyDirs);
+
+  const payload = {
+    ...profile,
+    ...(profile.claudeCode && { claudeCode: { ...profile.claudeCode, quotes } }),
+    ownerName,
+  };
 
   const sent = await sendProfile({
-    body: JSON.stringify(profile),
+    body: JSON.stringify(payload),
     origin,
     saved: uploads[origin],
     uploadsPath,
   });
 
-  await saveUploads(uploadsPath, { ...uploads, [origin]: sent });
+  await writePrivateJson(uploadsPath, { ...uploads, [origin]: sent });
+  await rm(samplePath, { force: true });
 
   process.stdout.write(`Story link: ${origin}/s/${sent.slug}\n`);
   process.stdout.write(
@@ -848,7 +1015,12 @@ async function uploadProfile(historyDirs) {
 
 if (import.meta.main) {
   const { values: options } = parseArgs({
-    options: { output: { type: 'string' }, upload: { type: 'boolean' } },
+    options: {
+      output: { type: 'string' },
+      pick: { type: 'string' },
+      sample: { type: 'boolean' },
+      upload: { type: 'boolean' },
+    },
   });
 
   const historyDirs = {
@@ -857,8 +1029,10 @@ if (import.meta.main) {
   };
 
   try {
-    if (options.upload) {
-      await uploadProfile(historyDirs);
+    if (options.sample) {
+      await writeSample(historyDirs.claudeConfigDir);
+    } else if (options.upload) {
+      await uploadProfile(historyDirs, options.pick);
     } else {
       const payload = `${JSON.stringify(await buildProfile(historyDirs), null, 2)}\n`;
 
@@ -869,7 +1043,10 @@ if (import.meta.main) {
       }
     }
   } catch (error) {
-    if (!(error instanceof UploadError || error instanceof NoHistoryError)) {
+    const isReported =
+      error instanceof UploadError || error instanceof NoHistoryError || error instanceof PickError;
+
+    if (!isReported) {
       throw error;
     }
 

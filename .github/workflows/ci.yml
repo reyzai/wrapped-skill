@@ -1,7 +1,14 @@
 name: ci
 
-# Quoted because YAML 1.1 reads a bare `on` as a boolean.
-'on': [push, pull_request]
+# Quoted because YAML 1.1 reads a bare `on` as a boolean. The types are spelled out because an
+# empty `pull_request: {}` mapping fired no run in reyzai/reyz.
+#
+# `push` runs on main only. A branch with a pull request runs CI once, through the pull request.
+'on':
+  push:
+    branches: [main]
+  pull_request:
+    types: [opened, synchronize, reopened]
 
 concurrency:
   group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}

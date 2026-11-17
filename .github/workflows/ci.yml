@@ -1,0 +1,32 @@
+name: ci
+
+# Quoted because YAML 1.1 reads a bare `on` as a boolean.
+'on': [push, pull_request]
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+  # A push to main runs to the end. A newer push to a pull request cancels the older run.
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+permissions:
+  contents: read # the job only clones
+
+jobs:
+  check:
+    name: Lint and test
+    # GitHub's 1-vCPU runner. The job takes seconds, and each runner bills a whole minute.
+    runs-on: ubuntu-slim
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      # pnpm comes from `packageManager` in package.json.
+      - uses: pnpm/setup@703c52620218391530e48b9e8870d5c0082e1b9b # v2.1.0
+        with:
+          cache: true
+          install: false
+          runtime: node@26
+      - run: pnpm install --frozen-lockfile --ignore-scripts
+      - run: pnpm lint
+      - run: pnpm test

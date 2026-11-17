@@ -1,0 +1,13 @@
+# Dependencies
+node_modules
+
+# Local env files
+.env
+.env.*
+
+# Logs and test output
+*.log
+coverage
+
+# OS files
+.DS_Store

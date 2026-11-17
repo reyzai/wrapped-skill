@@ -1,0 +1,30 @@
+# Instructions
+
+## Language
+
+Write in Simplified Technical English (ASD-STE100) in chat and files.
+
+- State one idea per sentence.
+- Use active voice, simple words and consistent terms.
+- Use the imperative for steps.
+- Do not use em dashes.
+
+## Layout
+
+- `skills/wrapped/SKILL.md` is the skill. `npx skills add reyzai/wrapped-skill` installs the `skills/wrapped/` folder only.
+- `skills/wrapped/scripts/` holds the script that the skill ships.
+- `schema/` holds the JSON Schema of the payload. The Reyz Wrapped site reads the same schema.
+- `test/` holds the tests. `test/fixtures/` holds the fixture history.
+
+## The shipped script
+
+- Import only `node:` modules. The skill installs no dependencies.
+- Stream every file that the script reads. Never read a whole history file into memory.
+
+## Data
+
+- Never commit real Claude Code history. Fixtures hold made-up data only.
+
+## Checks
+
+Run `pnpm lint` and `pnpm test` before you push. CI runs both on each push and pull request.

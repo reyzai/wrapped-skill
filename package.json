@@ -1,0 +1,17 @@
+{
+  "name": "wrapped-skill",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "lint": "oxlint . && oxfmt --check",
+    "test": "node --test"
+  },
+  "devDependencies": {
+    "oxfmt": "^0.78.0",
+    "oxlint": "^1.80.0"
+  },
+  "engines": {
+    "node": ">=26"
+  },
+  "packageManager": "pnpm@12.20.0"
+}

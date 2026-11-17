@@ -1,6 +1,6 @@
 ---
 name: wrapped
-description: Turn your local Claude Code history into a Reyz Wrapped story at wrapped.reyz.ai. Asks for consent before it reads or uploads anything.
+description: Turn your local Claude Code and Codex CLI history into a Reyz Wrapped story at wrapped.reyz.ai. Asks for consent before it reads or uploads anything.
 ---
 
 # Reyz Wrapped
@@ -11,14 +11,21 @@ Follow these steps in order. Do not skip the consent step.
 
 Run no command and read no file before the developer answers. Show this text as written:
 
-> Reyz Wrapped makes a story of your Claude Code use at wrapped.reyz.ai.
+> Reyz Wrapped makes a story of your Claude Code and Codex CLI use at wrapped.reyz.ai.
 >
-> A script on this machine reads `~/.claude/history.jsonl`, the transcripts in `~/.claude/projects/` and your global git user name. It uploads only:
+> A script on this machine reads:
+>
+> - Claude Code: `~/.claude/history.jsonl` and the transcripts in `~/.claude/projects/`.
+> - Codex CLI: `~/.codex/history.jsonl` and the session files in `~/.codex/sessions/`.
+> - Your global git user name.
+>
+> It uploads only:
 >
 > - Your global git user name (`git config --global user.name`). The story shows it.
-> - Counts: sessions, prompts, active days, prompts in each hour of the day, and tokens by kind.
-> - The first and the last day of your history.
-> - The names of your ten most used skills and slash commands, as you typed them, with their counts.
+> - For each agent, counts: sessions, prompts, active days, prompts in each hour of the day, and tokens by kind.
+> - For each agent, the first and the last day of its history.
+> - The names of your ten most used Claude Code skills and slash commands, as you typed them, with their counts.
+> - For each agent, the names of its ten most used models, with their counts.
 >
 > It uploads no prompt text, no code, no file path and no project name.
 >

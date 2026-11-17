@@ -38,12 +38,25 @@ Each agent has its own block in the payload: `claudeCode` and `codex`. The block
 #### Claude Code
 
 - Two sources feed the block. Each group of numbers carries the period of its source.
-- `history.jsonl` gives `prompts`, `activeDays`, `promptsByHour` and `commands`. `promptHistoryPeriod` covers them.
-- The transcripts give `sessions`, `tokens` and `skills`. `transcriptPeriod` covers them.
+- `history.jsonl` gives `prompts`, `activeDays`, `promptsByHour`, `commands`, `repeatedPrompts` and the `promptsWith…` counts. `promptHistoryPeriod` covers them.
+- The transcripts give `sessions`, `tokens`, `skills`, `stops` and `agentPhrases`. `transcriptPeriod` covers them.
 - A prompt is a typed line. A slash command with text after it counts as a command and as a prompt. A bare slash command, such as `/clear`, counts as a command only. Bash mode input (`!`) counts as neither.
 - A skill use is a Skill tool call or a slash command that starts a skill. A transcript shows a typed skill as a command record followed by a meta record that starts with `Base directory for this skill`.
 - A slash command whose name the transcripts show as a skill never counts as a command.
 - A model use is one assistant message. The ranking holds the `model` of each message, counted once.
+- A repeated prompt is a prompt that repeats an earlier prompt word for word. Case and runs of white space do not count as a difference. The script remembers 100 000 distinct prompts, as hashes.
+- The `uses` of a repeated quote count the same prompts as `repeatedPrompts` does.
+- `promptsWithPlease` counts prompts that hold "please", "pls" or "plz". `promptsWithThanks` counts prompts that hold "thanks", "thank you" or "thx".
+- `promptsWithSwearWord` counts prompts that hold a word of a fixed list. The list holds George Carlin's seven words (1972), with their common inflections. The appendix to FCC v. Pacifica Foundation (1978) lists them. The list also holds "bullshit", "crap", "damn", "wtf", "ffs" and "stfu". It is English only.
+- An interrupt is a user stop of a running turn. Claude Code writes it as the text `[Request interrupted by user]`, with ` for tool use` when the stop ends a tool call.
+- A rejection is a tool call that the user denied. Claude Code answers it with an error result. The result starts with `The user doesn't want to proceed with this tool use` or `The user doesn't want to take this action`.
+- A denial by the auto mode classifier or a safety check starts with `Permission for this`. It is not a rejection.
+- A rejection ends the turn with an interrupt record too. That record counts as the rejection only, so one denial counts once.
+- `stops.worstDay` is the local day with the most interrupts and rejections. A tie gives the earliest day.
+- `agentPhrases.absolutelyRight` counts assistant messages that hold "You're absolutely right" or "You are absolutely right".
+- `agentPhrases.apologies` counts assistant messages that hold "I apologize", "I apologise", "my apologies" or "sorry".
+- Each assistant message counts once for each phrase.
+- Stops and agent phrases come from the main thread only. Subagent records do not count. A copied record counts once.
 
 #### Codex CLI
 
@@ -63,7 +76,7 @@ The Codex numbers have the Claude Code definitions. Only the records differ.
 
 `schema/profile.schema.json` defines the payload. Its `$id` and the `schemaVersion` field hold the same version.
 
-- Each new field needs a new version in the `$id`, such as `1.1.0`.
+- Each new field needs a new version in the `$id`, such as `1.1.0`. The quotes and the counts of stops, phrases and words came in `1.3.0`.
 - A new field in a minor version is optional, so an older payload stays valid.
 - Until launch, our own site is the only reader. So a field that becomes optional, such as `claudeCode` in `1.2.0`, is a minor version. After launch, it needs a new major version.
 - In the new schema, the `schemaVersion` `const` becomes an `enum` of every accepted version.
@@ -96,13 +109,74 @@ On the same machine, the Codex CLI history held 91 MB of session files and went 
 - Archived sessions. Codex CLI moves an archived session to `archived_sessions/`, and the script does not read that folder.
 - Exact tokens of each response. Newer versions of Codex CLI also write a `token_usage_record` for each response. On the first machine we measured, the sum of those records was at most 1.3 % more than the last running total of a thread. The script reads only the running total, because each version of Codex CLI writes it.
 
-## Upload the profile
+## Pick the quotes
 
-The skill asks for consent first. After a yes, it runs the script in upload mode:
+The story quotes a few Claude Code prompts. The Codex CLI history gives no quotes yet. The quotes reach the site before the developer sees the story. Thus the scrub in the script is the only safeguard. The flow has two steps.
+
+1. `--sample` reads the Claude Code `history.jsonl` only. It prints at most 20 numbered candidates. They are the 10 most repeated prompts and the 10 newest frustrated prompts.
+2. `--sample` also saves the candidates in `reyz-wrapped/sample.json` in the user config folder. Only the owner can read the file.
+3. The agent picks candidates by number, as in `--upload --pick 2,5,11`.
+4. The upload reads the history again and makes a new sample. A pick uploads only when its text is in the new sample. Its kind and its `uses` come from the new sample.
+5. The upload sends at most 5 quotes of each kind. Then it deletes the sample file.
 
 ```sh
+node skills/wrapped/scripts/build-profile.mjs --sample
+node skills/wrapped/scripts/build-profile.mjs --upload --pick 2,5,11
+```
+
+- The saved sample only maps each number to the text that the agent saw. The script trusts nothing else in it. Thus an edited sample file uploads nothing new.
+- A pick whose text is not in the new sample does not upload. The script names it on stderr.
+- `--pick` takes numbers only. The script refuses a number past the sample, a number picked twice and more than 5 quotes of a kind.
+- A frustrated prompt holds a swear word, a run of `!` or `?`, or at least four capital letters and no lower-case letter.
+- A candidate is a typed prompt. A slash command, bash mode input and a prompt with pasted contents never become a candidate.
+
+### The scrub
+
+`skills/wrapped/scripts/scrub-quote.mjs` holds the scrub. When in doubt, it drops the prompt. It never cuts a prompt to fit, because a cut key no longer matches its pattern.
+
+1. Drop a prompt of more than 1 000 characters before any pattern runs. Three masks take quadratic time on a long prompt.
+2. Apply NFKC, so fullwidth and look-alike forms become plain ones. Then remove format characters, such as zero-width spaces and bidi overrides, and C1 controls.
+3. Drop a prompt of more than one line, or with a paste marker such as `[Pasted text #1]`.
+4. Drop a prompt that holds a key prefix from the [gitleaks](https://github.com/gitleaks/gitleaks) rule set. The prefixes cover AWS, GitHub, GitLab, Slack, Stripe, OpenAI, Anthropic, Google, npm, PyPI, SendGrid, Shopify, DigitalOcean, Twilio, Hugging Face and JSON Web Tokens.
+   gitleaks also fixes the length after each prefix. The script drops on the prefix alone, so a cut key drops too.
+5. Drop a prompt with a password word in any form, with or without a value. The words are `password`, `pass`, `pw`, `pwd`, `passphrase`, `secret`, `token`, `api key`, `otp`, `pin` and `credentials`. They also include `Passwort`, `şifre`, `contraseña` and `mot de passe`.
+6. Drop a prompt with an assignment to a key word of the gitleaks `generic-api-key` rule, a `Bearer` token or a PEM block.
+7. Drop a prompt with a pair such as `admin:hunter2`, an ARN or a webhook.
+8. Drop a prompt with a host or an email address in words (`db dot internal`), or an IP address in words (`10 0 0 5`).
+9. Drop a prompt with four or more short groups of capitals and digits in a row, as in a split key (`AKIA IOSF ODNN 7EXA`).
+10. Mask URLs as `[url]`, emails as `[email]` and IP addresses as `[ip]`. Mask paths and file names as `[path]`, and runs of 7 or more digits as `[number]`.
+   A path is a POSIX path, a `~` path, a Windows path or a relative path. A bare file name such as `cart.ts` and a host name count too.
+11. Drop the result when a mask has a letter, a digit or a sign beside it, as in `DE[number]`. Also drop it when a mask is present and any other digit remains, as in `card [number] exp 12 27`.
+12. Drop the result when it is longer than 80 code points. Also drop it when it holds code punctuation, a word directly before `(`, a control character, an `@`, a slash or a backslash.
+13. Drop the result when it holds a token of 20 or more characters, or a hex run of 16 or more.
+14. Drop the result when it holds a token of 6 or more characters that mixes letters and digits. Also drop it for a token of 16 or more characters with a symbol or an inner capital.
+
+The schema refuses a quote over 80 code points. It also refuses a control or format character, and an `@`, a slash, a backslash or their fullwidth forms. Thus the site refuses an unmasked email, URL or path too.
+
+`skills/wrapped/THIRD_PARTY_NOTICES` holds the gitleaks MIT licence.
+
+### Gaps of the scrub
+
+| Gap | Mitigation |
+| --- | --- |
+| The script holds 18 key prefixes. gitleaks holds over 200 rules. | The other drop steps catch most secrets with no known prefix. |
+| A secret of letters only, shorter than 20 characters and with no password word beside it, passes. | The agent skips anything private. A quote is at most 80 code points. |
+| The code check is a heuristic. Code with no punctuation that it knows passes. | The agent skips quotes with code. A quote is one line. |
+| A name of a person, a place, a company, a project or an address passes. | The agent skips quotes with names. File names and host names are masked. |
+| A secret split over two prompts passes. | Each quote is one prompt of one line. |
+| The scrub drops many harmless prompts, such as `make the tests pass`, and masks words such as `and/or`. | None needed. The scrub prefers to drop. |
+| The swear word list and most password words are English only. | None for the count. The agent skips private quotes. |
+
+## Upload the profile
+
+The skill asks for consent first. After a yes, it gets the sample, picks quotes and runs the script in upload mode:
+
+```sh
+node skills/wrapped/scripts/build-profile.mjs --upload --pick 2,5,11
 node skills/wrapped/scripts/build-profile.mjs --upload
 ```
+
+- With no `--pick`, the payload holds no quotes.
 
 - The script adds the global git user name (`git config --global user.name`) to the payload as `ownerName`. A machine with no name uploads none.
 - The first upload sends `POST /api/profiles`. The site answers a slug and an upload token.

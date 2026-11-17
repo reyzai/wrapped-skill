@@ -86,6 +86,48 @@ test('counts a slash command with text after it as a prompt too', async (context
   ]);
 });
 
+test('counts repeated prompts and prompts that say please, thanks or a swear word', async (context) => {
+  const claudeConfigDir = await createTempDir(context);
+
+  await writePromptHistory(claudeConfigDir, [
+    'Fix the tests',
+    'fix  the tests ',
+    'fix the tests please',
+    'thanks, that works',
+    'Thank you!',
+    'why the fuck is this red',
+    'this is SHIT',
+    'shitake mushrooms and a title',
+    '/clear',
+    '/clear',
+    '!git status',
+    '!git status',
+  ]);
+
+  const { claudeCode } = await buildProfile(claudeConfigDir);
+
+  assert.equal(claudeCode.repeatedPrompts, 1);
+  assert.equal(claudeCode.promptsWithPlease, 1);
+  assert.equal(claudeCode.promptsWithThanks, 2);
+  assert.equal(claudeCode.promptsWithSwearWord, 2);
+});
+
+test('counts the user stops once each and marks the local day with the most', async () => {
+  const { claudeCode } = await buildProfile(`${FIXTURES}stops`);
+
+  assert.deepEqual(claudeCode.stops, {
+    interrupts: 7,
+    rejections: 2,
+    worstDay: { day: '2026-10-03', stops: 3 },
+  });
+});
+
+test('counts the main assistant messages that hold each agent phrase', async () => {
+  const { claudeCode } = await buildProfile(`${FIXTURES}stops`);
+
+  assert.deepEqual(claudeCode.agentPhrases, { absolutelyRight: 2, apologies: 2 });
+});
+
 test('buckets the prompts by the hour of the local time zone', async () => {
   const { claudeCode } = await buildProfile(`${FIXTURES}history`);
 
@@ -273,6 +315,7 @@ test('answers profiles that the schema accepts', async () => {
     [`${FIXTURES}malformed`, MISSING],
     [MISSING, `${FIXTURES}codex`],
     [`${FIXTURES}history`, `${FIXTURES}codex`],
+    [`${FIXTURES}stops`, MISSING],
   ];
 
   for (const [claudeConfigDir, codexHome] of machines) {
@@ -435,6 +478,14 @@ test('sends no command or skill ranking for Codex CLI, whose history holds none'
 
   assert.equal(Object.hasOwn(codex, 'commands'), false);
   assert.equal(Object.hasOwn(codex, 'skills'), false);
+});
+
+test('sends no word counts, stops, agent phrases or quotes for Codex CLI', async () => {
+  const { codex } = await buildProfile(MISSING, `${FIXTURES}codex`);
+
+  for (const field of ['repeatedPrompts', 'promptsWithPlease', 'stops', 'agentPhrases', 'quotes']) {
+    assert.equal(Object.hasOwn(codex, field), false, field);
+  }
 });
 
 test('gives one profile with both agents and counts a shared active day once', async () => {

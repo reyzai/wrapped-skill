@@ -1,0 +1,67 @@
+import Ajv2020 from 'ajv/dist/2020.js';
+import addFormats from 'ajv-formats';
+import assert from 'node:assert/strict';
+import { readFile } from 'node:fs/promises';
+import { test } from 'node:test';
+
+import {
+  MAX_TOP_NAMES,
+  NAME_PATTERN,
+  SCHEMA_VERSION,
+} from '../skills/wrapped/scripts/build-profile.mjs';
+
+const SCHEMA = JSON.parse(
+  await readFile(new URL('../schema/profile.schema.json', import.meta.url)),
+);
+
+const validate = addFormats(new Ajv2020({ strict: true })).compile(SCHEMA);
+
+const PROFILE = {
+  claudeCode: {
+    activeDays: 2,
+    commands: { distinctNames: 1, top: [{ name: 'clear', uses: 2 }], uses: 2 },
+    promptHistoryPeriod: { end: '2026-10-03', start: '2026-09-30' },
+    prompts: 4,
+    promptsByHour: [1, 0, 0, 0, 0, 0, 0, 0, 0, 2, 0, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0],
+    sessions: 2,
+    skills: { distinctNames: 1, top: [{ name: 'anthropic-skills:docx', uses: 3 }], uses: 3 },
+    tokens: { cacheCreationInput: 450, cacheReadInput: 6900, input: 118, output: 300 },
+    transcriptPeriod: { end: '2026-10-02', start: '2026-10-01' },
+  },
+  schemaVersion: '1.0.0',
+};
+
+function withSkillName(name) {
+  const skills = { distinctNames: 1, top: [{ name, uses: 1 }], uses: 1 };
+
+  return { ...PROFILE, claudeCode: { ...PROFILE.claudeCode, skills } };
+}
+
+test('accepts a complete profile', () => {
+  assert.ok(validate(PROFILE), JSON.stringify(validate.errors));
+});
+
+test('refuses a field that the schema does not name', () => {
+  const profile = { ...PROFILE, claudeCode: { ...PROFILE.claudeCode, prompt: 'fix the bug' } };
+
+  assert.equal(validate(profile), false);
+});
+
+test('refuses a skill name that holds free text or a path', () => {
+  assert.equal(validate(withSkillName('see the keys')), false);
+  assert.equal(validate(withSkillName('home/dev/keys')), false);
+});
+
+test('refuses a period day that is not a calendar date', () => {
+  const transcriptPeriod = { end: '2026-10-03T08:00:00Z', start: '2026-09-30' };
+  const profile = { ...PROFILE, claudeCode: { ...PROFILE.claudeCode, transcriptPeriod } };
+
+  assert.equal(validate(profile), false);
+});
+
+test('agrees with the script on the version, the name pattern and the list cap', () => {
+  assert.equal(SCHEMA.properties.schemaVersion.const, SCHEMA_VERSION);
+  assert.ok(SCHEMA.$id.endsWith(`/${SCHEMA_VERSION}.json`), SCHEMA.$id);
+  assert.equal(SCHEMA.$defs.name.pattern, NAME_PATTERN.source);
+  assert.equal(SCHEMA.$defs.ranking.properties.top.maxItems, MAX_TOP_NAMES);
+});

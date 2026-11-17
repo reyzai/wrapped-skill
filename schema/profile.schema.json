@@ -1,0 +1,175 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://wrapped.reyz.ai/schemas/profile/1.0.0.json",
+  "title": "Profile",
+  "description": "The numbers and name lists that the wrapped skill computes from the local history of a coding agent. The payload holds no prompt text, no path and no project name.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["schemaVersion", "claudeCode"],
+  "properties": {
+    "schemaVersion": {
+      "description": "The version in the $id of the schema that the payload follows.",
+      "const": "1.0.0"
+    },
+    "claudeCode": {
+      "$ref": "#/$defs/claudeCode"
+    }
+  },
+  "$defs": {
+    "count": {
+      "type": "integer",
+      "minimum": 0,
+      "maximum": 9007199254740991
+    },
+    "day": {
+      "description": "A local calendar day.",
+      "type": "string",
+      "format": "date",
+      "pattern": "^[0-9]{4}-(0[1-9]|1[0-2])-(0[1-9]|[12][0-9]|3[01])$"
+    },
+    "period": {
+      "description": "The first and the last local day of the records that a group of numbers comes from. Null when those records are empty.",
+      "oneOf": [
+        {
+          "type": "null"
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["start", "end"],
+          "properties": {
+            "start": {
+              "$ref": "#/$defs/day"
+            },
+            "end": {
+              "$ref": "#/$defs/day"
+            }
+          }
+        }
+      ]
+    },
+    "name": {
+      "description": "A skill or command name, as typed. Free text and paths never match.",
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 100,
+      "pattern": "^[A-Za-z0-9][A-Za-z0-9_.:-]{0,99}$"
+    },
+    "ranking": {
+      "description": "The uses of each name, the most used first.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["uses", "distinctNames", "top"],
+      "properties": {
+        "uses": {
+          "$ref": "#/$defs/count",
+          "description": "All uses of every name."
+        },
+        "distinctNames": {
+          "description": "The number of different names. The script keeps at most 1000.",
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 1000
+        },
+        "top": {
+          "description": "At most ten names, by uses and then by name.",
+          "type": "array",
+          "maxItems": 10,
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["name", "uses"],
+            "properties": {
+              "name": {
+                "$ref": "#/$defs/name"
+              },
+              "uses": {
+                "type": "integer",
+                "minimum": 1,
+                "maximum": 9007199254740991
+              }
+            }
+          }
+        }
+      }
+    },
+    "tokens": {
+      "description": "The tokens of every assistant message, counted once, by the kinds of the Anthropic API usage object.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["input", "output", "cacheCreationInput", "cacheReadInput"],
+      "properties": {
+        "input": {
+          "$ref": "#/$defs/count"
+        },
+        "output": {
+          "$ref": "#/$defs/count"
+        },
+        "cacheCreationInput": {
+          "$ref": "#/$defs/count"
+        },
+        "cacheReadInput": {
+          "$ref": "#/$defs/count"
+        }
+      }
+    },
+    "claudeCode": {
+      "description": "The numbers from the Claude Code history. The prompt history and the transcripts cover different periods.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "promptHistoryPeriod",
+        "prompts",
+        "activeDays",
+        "promptsByHour",
+        "commands",
+        "transcriptPeriod",
+        "sessions",
+        "tokens",
+        "skills"
+      ],
+      "properties": {
+        "promptHistoryPeriod": {
+          "$ref": "#/$defs/period",
+          "description": "The period of `history.jsonl`. It covers `prompts`, `activeDays`, `promptsByHour` and `commands`."
+        },
+        "prompts": {
+          "$ref": "#/$defs/count",
+          "description": "Typed prompts. A slash command with text after it is a prompt too. A bare slash command and bash mode input are not prompts."
+        },
+        "activeDays": {
+          "$ref": "#/$defs/count",
+          "description": "Local days with at least one prompt."
+        },
+        "promptsByHour": {
+          "description": "The prompts in each local hour, from 00 to 23.",
+          "type": "array",
+          "minItems": 24,
+          "maxItems": 24,
+          "items": {
+            "$ref": "#/$defs/count"
+          }
+        },
+        "commands": {
+          "$ref": "#/$defs/ranking",
+          "description": "The slash commands that the developer typed. A command that starts a skill counts as a skill."
+        },
+        "transcriptPeriod": {
+          "$ref": "#/$defs/period",
+          "description": "The period of the transcripts. It covers `sessions`, `tokens` and `skills`. Claude Code deletes transcripts after 30 days by default."
+        },
+        "sessions": {
+          "$ref": "#/$defs/count",
+          "description": "Sessions with at least one assistant message."
+        },
+        "tokens": {
+          "$ref": "#/$defs/tokens"
+        },
+        "skills": {
+          "$ref": "#/$defs/ranking",
+          "description": "The skills that the agent called through the Skill tool or that the developer typed as a slash command."
+        }
+      }
+    }
+  }
+}

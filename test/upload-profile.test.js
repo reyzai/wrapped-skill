@@ -66,10 +66,10 @@ async function createMachine(context, gitConfig = '[user]\n\tname = Ada Lovelace
   return { gitConfigPath, home, uploadsPath: join(home, 'config', 'reyz-wrapped', 'uploads.json') };
 }
 
-async function upload(machine, site) {
+async function upload(machine, site, claudeConfigDir = HISTORY) {
   return runScript(process.execPath, [SCRIPT, '--upload'], {
     env: {
-      CLAUDE_CONFIG_DIR: HISTORY,
+      CLAUDE_CONFIG_DIR: claudeConfigDir,
       GIT_CONFIG_GLOBAL: machine.gitConfigPath,
       GIT_CONFIG_NOSYSTEM: '1',
       HOME: machine.home,
@@ -159,4 +159,18 @@ test('a machine with no global git user name uploads no owner name', async (cont
 
   assert.equal(Object.hasOwn(site.requests[0].body, 'ownerName'), false);
   assert.match(stdout, /^Owner name: none\./mu);
+});
+
+test('a machine with no history uploads nothing and exits with an error', async (context) => {
+  const machine = await createMachine(context);
+  const site = await startSite(context, [201]);
+
+  await assert.rejects(upload(machine, site, join(machine.home, 'no-claude')), (error) => {
+    assert.equal(error.code, 1);
+    assert.match(error.stderr, /^Found no Claude Code or Codex CLI history/u);
+
+    return true;
+  });
+
+  assert.deepEqual(site.requests, []);
 });

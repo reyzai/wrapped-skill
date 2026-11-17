@@ -2,7 +2,7 @@ import Ajv2020 from 'ajv/dist/2020.js';
 import addFormats from 'ajv-formats';
 import assert from 'node:assert/strict';
 import { execFile } from 'node:child_process';
-import { cp, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import { cp, mkdir, mkdtemp, readFile, rm, stat, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
@@ -10,6 +10,7 @@ import { promisify } from 'node:util';
 
 const SCRIPT = new URL('../skills/wrapped/scripts/build-profile.mjs', import.meta.url).pathname;
 const FIXTURES = new URL('fixtures/', import.meta.url).pathname;
+const MISSING = `${FIXTURES}missing`;
 
 const SCHEMA = JSON.parse(
   await readFile(new URL('../schema/profile.schema.json', import.meta.url)),
@@ -18,26 +19,11 @@ const SCHEMA = JSON.parse(
 // Istanbul keeps UTC+3 all year, so a UTC bucket lands three hours off. The test then fails.
 const TIME_ZONE = 'Europe/Istanbul';
 
-const EMPTY_PROFILE = {
-  claudeCode: {
-    activeDays: 0,
-    commands: { distinctNames: 0, top: [], uses: 0 },
-    promptHistoryPeriod: null,
-    prompts: 0,
-    promptsByHour: [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0],
-    sessions: 0,
-    skills: { distinctNames: 0, top: [], uses: 0 },
-    tokens: { cacheCreationInput: 0, cacheReadInput: 0, input: 0, output: 0 },
-    transcriptPeriod: null,
-  },
-  schemaVersion: '1.1.0',
-};
-
 const runScript = promisify(execFile);
 
-async function buildProfile(claudeConfigDir) {
+async function buildProfile(claudeConfigDir, codexHome = MISSING) {
   const { stdout } = await runScript(process.execPath, [SCRIPT], {
-    env: { CLAUDE_CONFIG_DIR: claudeConfigDir, TZ: TIME_ZONE },
+    env: { CLAUDE_CONFIG_DIR: claudeConfigDir, CODEX_HOME: codexHome, TZ: TIME_ZONE },
   });
 
   return JSON.parse(stdout);
@@ -49,6 +35,27 @@ async function createTempDir(context) {
   context.after(() => rm(tempDir, { force: true, recursive: true }));
 
   return tempDir;
+}
+
+async function writeRollout(codexHome, records) {
+  const dayDir = join(codexHome, 'sessions', '2026', '10', '01');
+  const lines = records.map((record) => JSON.stringify(record));
+
+  await mkdir(dayDir, { recursive: true });
+  await writeFile(
+    join(dayDir, 'rollout-2026-10-01T12-00-00-thread.jsonl'),
+    `${lines.join('\n')}\n`,
+  );
+}
+
+function toTokenCount(timestamp, totalTokens) {
+  const usage = { input_tokens: totalTokens, output_tokens: 0, total_tokens: totalTokens };
+
+  return {
+    payload: { info: { last_token_usage: usage, total_token_usage: usage }, type: 'token_count' },
+    timestamp,
+    type: 'event_msg',
+  };
 }
 
 async function writePromptHistory(claudeConfigDir, displays) {
@@ -132,6 +139,19 @@ test('lists the commands the developer typed, without the skills', async () => {
   });
 });
 
+test('ranks the Claude Code models by their assistant messages, once each', async () => {
+  const { claudeCode } = await buildProfile(`${FIXTURES}history`);
+
+  assert.deepEqual(claudeCode.models, {
+    distinctNames: 2,
+    top: [
+      { name: 'claude-opus-4-5', uses: 4 },
+      { name: 'claude-sonnet-4-5', uses: 1 },
+    ],
+    uses: 5,
+  });
+});
+
 test('ranks at most ten names, with a tie in name order', async (context) => {
   const claudeConfigDir = await createTempDir(context);
   const names = ['zoom', 'agents', 'clear', 'model', 'help', 'init', 'cost', 'diff', 'exit', 'mcp'];
@@ -187,16 +207,27 @@ test('skips a malformed line and counts the lines around it', async () => {
   });
 });
 
-test('answers an empty profile for an empty history', async () => {
-  const profile = await buildProfile(`${FIXTURES}empty`);
+test('stops with a message and prints no profile on a machine with no history', async () => {
+  for (const claudeConfigDir of [`${FIXTURES}empty`, MISSING]) {
+    await assert.rejects(buildProfile(claudeConfigDir), (error) => {
+      assert.equal(error.code, 1);
+      assert.equal(error.stdout, '');
+      assert.match(error.stderr, /^Found no Claude Code or Codex CLI history/u);
 
-  assert.deepEqual(profile, EMPTY_PROFILE);
+      return true;
+    });
+  }
 });
 
-test('answers an empty profile when the Claude Code folder is missing', async () => {
-  const profile = await buildProfile(`${FIXTURES}missing`);
+test('writes no output file on a machine with no history', async (context) => {
+  const output = join(await createTempDir(context), 'profile.json');
 
-  assert.deepEqual(profile, EMPTY_PROFILE);
+  const run = runScript(process.execPath, [SCRIPT, '--output', output], {
+    env: { CLAUDE_CONFIG_DIR: `${FIXTURES}empty`, CODEX_HOME: MISSING, TZ: TIME_ZONE },
+  });
+
+  await assert.rejects(run, { code: 1 });
+  await assert.rejects(stat(output), { code: 'ENOENT' });
 });
 
 test('reads the history beside a stray file in the projects folder', async (context) => {
@@ -225,21 +256,191 @@ test('writes the profile to the output path and nothing to stdout', async (conte
   const output = join(await createTempDir(context), 'profile.json');
 
   const { stdout } = await runScript(process.execPath, [SCRIPT, '--output', output], {
-    env: { CLAUDE_CONFIG_DIR: `${FIXTURES}empty`, TZ: TIME_ZONE },
+    env: { CLAUDE_CONFIG_DIR: `${FIXTURES}history`, CODEX_HOME: MISSING, TZ: TIME_ZONE },
   });
 
   const profile = JSON.parse(await readFile(output, 'utf8'));
 
   assert.equal(stdout, '');
-  assert.deepEqual(profile, EMPTY_PROFILE);
+  assert.deepEqual(profile, await buildProfile(`${FIXTURES}history`));
 });
 
 test('answers profiles that the schema accepts', async () => {
   const validate = addFormats(new Ajv2020({ strict: true })).compile(SCHEMA);
 
-  for (const fixture of ['history', 'malformed', 'empty']) {
-    const profile = await buildProfile(`${FIXTURES}${fixture}`);
+  const machines = [
+    [`${FIXTURES}history`, MISSING],
+    [`${FIXTURES}malformed`, MISSING],
+    [MISSING, `${FIXTURES}codex`],
+    [`${FIXTURES}history`, `${FIXTURES}codex`],
+  ];
+
+  for (const [claudeConfigDir, codexHome] of machines) {
+    const profile = await buildProfile(claudeConfigDir, codexHome);
 
     assert.ok(validate(profile), JSON.stringify(validate.errors));
   }
+});
+
+test('gives a profile with no Claude Code block on a machine with only Codex CLI history', async () => {
+  const profile = await buildProfile(MISSING, `${FIXTURES}codex`);
+
+  assert.deepEqual(Object.keys(profile).toSorted(), ['activeDays', 'codex', 'schemaVersion']);
+  assert.equal(profile.activeDays, 3);
+});
+
+test('counts the Codex CLI prompts and active days by the Claude Code rules', async () => {
+  const { codex } = await buildProfile(MISSING, `${FIXTURES}codex`);
+
+  assert.equal(codex.prompts, 4);
+  assert.equal(codex.activeDays, 3);
+  assert.deepEqual(
+    codex.promptsByHour,
+    [1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1, 1, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0],
+  );
+});
+
+test('spans the Codex CLI prompt history and the session files in two periods', async () => {
+  const { codex } = await buildProfile(MISSING, `${FIXTURES}codex`);
+
+  assert.deepEqual(codex.promptHistoryPeriod, { end: '2026-10-04', start: '2026-10-01' });
+  assert.deepEqual(codex.transcriptPeriod, { end: '2026-10-03', start: '2026-10-01' });
+});
+
+test('counts the Codex CLI sessions that got a model response, with their subagent and internal threads', async () => {
+  const { codex } = await buildProfile(MISSING, `${FIXTURES}codex`);
+
+  assert.equal(codex.sessions, 3);
+});
+
+test('adds the running token total of each Codex CLI thread, with the cache split out', async () => {
+  const { codex } = await buildProfile(MISSING, `${FIXTURES}codex`);
+
+  assert.deepEqual(codex.tokens, {
+    cacheCreationInput: 100,
+    cacheReadInput: 2420,
+    input: 1670,
+    output: 217,
+  });
+});
+
+test('counts a Codex CLI fork from the total it took from its parent', async (context) => {
+  const codexHome = await createTempDir(context);
+  const forkMeta = { forked_from_id: 'parent', id: 'fork', session_id: 'fork', source: 'cli' };
+  const parentMeta = { id: 'parent', session_id: 'parent', source: 'cli' };
+  const copied = {
+    ...toTokenCount('2026-10-01T09:00:00Z', 900),
+    timestamp: '2026-10-01T09:05:00Z',
+  };
+  const own = toTokenCount('2026-10-01T09:06:00Z', 1000);
+
+  own.payload.info.last_token_usage = { input_tokens: 100, output_tokens: 0, total_tokens: 100 };
+
+  await writeRollout(codexHome, [
+    { payload: forkMeta, timestamp: '2026-10-01T09:05:00Z', type: 'session_meta' },
+    { payload: parentMeta, timestamp: '2026-10-01T09:05:00Z', type: 'session_meta' },
+    { payload: { model: 'gpt-5.6-sol' }, timestamp: '2026-10-01T09:05:00Z', type: 'turn_context' },
+    copied,
+    {
+      payload: { thread_id: 'fork', type: 'thread_settings_applied' },
+      timestamp: '2026-10-01T09:05:00Z',
+      type: 'event_msg',
+    },
+    { payload: { model: 'gpt-6-astra' }, timestamp: '2026-10-01T09:06:00Z', type: 'turn_context' },
+    own,
+  ]);
+
+  const { codex } = await buildProfile(MISSING, codexHome);
+
+  assert.equal(codex.sessions, 1);
+  assert.equal(codex.tokens.input, 100);
+  assert.deepEqual(codex.models.top, [{ name: 'gpt-6-astra', uses: 1 }]);
+});
+
+test('skips the context fill of a Codex CLI thread and keeps its earlier tokens', async (context) => {
+  const codexHome = await createTempDir(context);
+  const fill = toTokenCount('2026-10-01T09:02:00Z', 0);
+  const afterFill = toTokenCount('2026-10-01T09:03:00Z', 50);
+
+  fill.payload.info.total_token_usage = { input_tokens: 0, output_tokens: 0, total_tokens: 258400 };
+  afterFill.payload.info.total_token_usage.total_tokens = 258450;
+
+  await writeRollout(codexHome, [
+    {
+      payload: { id: 'thread', source: 'cli' },
+      timestamp: '2026-10-01T09:00:00Z',
+      type: 'session_meta',
+    },
+    { payload: { model: 'gpt-5.6-sol' }, timestamp: '2026-10-01T09:00:00Z', type: 'turn_context' },
+    toTokenCount('2026-10-01T09:01:00Z', 300),
+    fill,
+    afterFill,
+  ]);
+
+  const { codex } = await buildProfile(MISSING, codexHome);
+
+  assert.equal(codex.tokens.input, 350);
+  assert.equal(codex.models.uses, 2);
+});
+
+test('groups each model name of no known vendor as other', async (context) => {
+  const codexHome = await createTempDir(context);
+
+  await writeRollout(codexHome, [
+    {
+      payload: { id: 'thread', source: 'cli' },
+      timestamp: '2026-10-01T09:00:00Z',
+      type: 'session_meta',
+    },
+    { payload: { model: 'o3' }, timestamp: '2026-10-01T09:00:00Z', type: 'turn_context' },
+    toTokenCount('2026-10-01T09:01:00Z', 100),
+    {
+      payload: { model: 'acme-deploy-7' },
+      timestamp: '2026-10-01T09:02:00Z',
+      type: 'turn_context',
+    },
+    toTokenCount('2026-10-01T09:03:00Z', 200),
+    { payload: { model: 'llama3' }, timestamp: '2026-10-01T09:04:00Z', type: 'turn_context' },
+    toTokenCount('2026-10-01T09:05:00Z', 300),
+  ]);
+
+  const { codex } = await buildProfile(MISSING, codexHome);
+
+  assert.deepEqual(codex.models, {
+    distinctNames: 2,
+    top: [
+      { name: 'other', uses: 2 },
+      { name: 'o3', uses: 1 },
+    ],
+    uses: 3,
+  });
+});
+
+test('ranks the Codex CLI models by their responses', async () => {
+  const { codex } = await buildProfile(MISSING, `${FIXTURES}codex`);
+
+  assert.deepEqual(codex.models, {
+    distinctNames: 3,
+    top: [
+      { name: 'gpt-5.6-sol', uses: 4 },
+      { name: 'gpt-6-astra', uses: 2 },
+      { name: 'gpt-5.6-luna', uses: 1 },
+    ],
+    uses: 7,
+  });
+});
+
+test('sends no command or skill ranking for Codex CLI, whose history holds none', async () => {
+  const { codex } = await buildProfile(MISSING, `${FIXTURES}codex`);
+
+  assert.equal(Object.hasOwn(codex, 'commands'), false);
+  assert.equal(Object.hasOwn(codex, 'skills'), false);
+});
+
+test('gives one profile with both agents and counts a shared active day once', async () => {
+  const profile = await buildProfile(`${FIXTURES}history`, `${FIXTURES}codex`);
+
+  assert.equal(profile.claudeCode.activeDays, 4);
+  assert.equal(profile.codex.activeDays, 3);
+  assert.equal(profile.activeDays, 5);
 });

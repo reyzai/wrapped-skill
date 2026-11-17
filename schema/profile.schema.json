@@ -1,15 +1,15 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
-  "$id": "https://wrapped.reyz.ai/schemas/profile/1.1.0.json",
+  "$id": "https://wrapped.reyz.ai/schemas/profile/1.2.0.json",
   "title": "Profile",
-  "description": "The owner name, and the numbers and name lists that the wrapped skill computes from the local history of a coding agent. The payload holds no prompt text, no path and no project name.",
+  "description": "The owner name, and the numbers and name lists that the wrapped skill computes from the local history of each coding agent. Each agent has its own block, so each name list and each number belongs to one agent. The payload holds no prompt text, no path and no project name.",
   "type": "object",
   "additionalProperties": false,
-  "required": ["schemaVersion", "claudeCode"],
+  "required": ["schemaVersion"],
   "properties": {
     "schemaVersion": {
       "description": "The version in the $id of the schema that the payload follows.",
-      "enum": ["1.0.0", "1.1.0"]
+      "enum": ["1.0.0", "1.1.0", "1.2.0"]
     },
     "ownerName": {
       "description": "The global git user name of the developer. The story shows it. Added in 1.1.0.",
@@ -18,10 +18,32 @@
       "maxLength": 100,
       "pattern": "^[^\\u0000-\\u001f\\u007f]+$"
     },
+    "activeDays": {
+      "$ref": "#/$defs/count",
+      "description": "Local days with at least one prompt to any agent. A day with prompts to both agents counts once. Added in 1.2.0."
+    },
     "claudeCode": {
       "$ref": "#/$defs/claudeCode"
+    },
+    "codex": {
+      "$ref": "#/$defs/codex"
     }
   },
+  "anyOf": [
+    {
+      "$comment": "Ajv strict mode needs each required name in the properties of the same subschema.",
+      "properties": {
+        "claudeCode": true
+      },
+      "required": ["claudeCode"]
+    },
+    {
+      "properties": {
+        "codex": true
+      },
+      "required": ["codex"]
+    }
+  ],
   "$defs": {
     "count": {
       "type": "integer",
@@ -55,12 +77,27 @@
         }
       ]
     },
+    "promptsByHour": {
+      "description": "The prompts in each local hour, from 00 to 23.",
+      "type": "array",
+      "minItems": 24,
+      "maxItems": 24,
+      "items": {
+        "$ref": "#/$defs/count"
+      }
+    },
     "name": {
-      "description": "A skill or command name, as typed. Free text and paths never match.",
+      "description": "A skill, command or model name, as typed or as the agent wrote it. Free text and paths never match.",
       "type": "string",
       "minLength": 1,
       "maxLength": 100,
       "pattern": "^[A-Za-z0-9][A-Za-z0-9_.:-]{0,99}$"
+    },
+    "modelName": {
+      "description": "A model name that starts with the prefix of a known vendor, Anthropic or OpenAI, or `other` for the group of every other name.",
+      "$ref": "#/$defs/name",
+      "type": "string",
+      "pattern": "^(?:claude-|gpt-|chatgpt-|codex-|o[0-9])|^other$"
     },
     "ranking": {
       "description": "The uses of each name, the most used first.",
@@ -100,8 +137,26 @@
         }
       }
     },
+    "modelRanking": {
+      "description": "A ranking of model names.",
+      "$ref": "#/$defs/ranking",
+      "type": "object",
+      "properties": {
+        "top": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "properties": {
+              "name": {
+                "$ref": "#/$defs/modelName"
+              }
+            }
+          }
+        }
+      }
+    },
     "tokens": {
-      "description": "The tokens of every assistant message, counted once, by the kinds of the Anthropic API usage object.",
+      "description": "The tokens of every model response, counted once. The kinds follow the Anthropic API usage object: `input` holds no cache read and no cache write.",
       "type": "object",
       "additionalProperties": false,
       "required": ["input", "output", "cacheCreationInput", "cacheReadInput"],
@@ -121,7 +176,7 @@
       }
     },
     "claudeCode": {
-      "description": "The numbers from the Claude Code history. The prompt history and the transcripts cover different periods.",
+      "description": "The numbers from the Claude Code history. The prompt history and the transcripts cover different periods. Optional since 1.2.0.",
       "type": "object",
       "additionalProperties": false,
       "required": [
@@ -149,13 +204,7 @@
           "description": "Local days with at least one prompt."
         },
         "promptsByHour": {
-          "description": "The prompts in each local hour, from 00 to 23.",
-          "type": "array",
-          "minItems": 24,
-          "maxItems": 24,
-          "items": {
-            "$ref": "#/$defs/count"
-          }
+          "$ref": "#/$defs/promptsByHour"
         },
         "commands": {
           "$ref": "#/$defs/ranking",
@@ -163,7 +212,7 @@
         },
         "transcriptPeriod": {
           "$ref": "#/$defs/period",
-          "description": "The period of the transcripts. It covers `sessions`, `tokens` and `skills`. Claude Code deletes transcripts after 30 days by default."
+          "description": "The period of the transcripts. It covers `sessions`, `tokens`, `skills` and `models`. Claude Code deletes transcripts after 30 days by default."
         },
         "sessions": {
           "$ref": "#/$defs/count",
@@ -175,6 +224,57 @@
         "skills": {
           "$ref": "#/$defs/ranking",
           "description": "The skills that the agent called through the Skill tool or that the developer typed as a slash command."
+        },
+        "models": {
+          "$ref": "#/$defs/modelRanking",
+          "description": "The models of the assistant messages. Each assistant message counts once. Added in 1.2.0."
+        }
+      }
+    },
+    "codex": {
+      "description": "The numbers from the Codex CLI history. Each number has the definition of the Claude Code number of the same name. Codex CLI keeps no slash commands and marks no skill use, so the block has no `commands` and no `skills`. Added in 1.2.0.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "promptHistoryPeriod",
+        "prompts",
+        "activeDays",
+        "promptsByHour",
+        "transcriptPeriod",
+        "sessions",
+        "tokens",
+        "models"
+      ],
+      "properties": {
+        "promptHistoryPeriod": {
+          "$ref": "#/$defs/period",
+          "description": "The period of `history.jsonl`. It covers `prompts`, `activeDays` and `promptsByHour`."
+        },
+        "prompts": {
+          "$ref": "#/$defs/count",
+          "description": "Typed prompts. A slash command with text after it is a prompt too. A bare slash command and bash mode input are not prompts."
+        },
+        "activeDays": {
+          "$ref": "#/$defs/count",
+          "description": "Local days with at least one prompt."
+        },
+        "promptsByHour": {
+          "$ref": "#/$defs/promptsByHour"
+        },
+        "transcriptPeriod": {
+          "$ref": "#/$defs/period",
+          "description": "The period of the session files in `sessions/`. It covers `sessions`, `tokens` and `models`."
+        },
+        "sessions": {
+          "$ref": "#/$defs/count",
+          "description": "Sessions with at least one model response. A subagent thread belongs to the session that started it."
+        },
+        "tokens": {
+          "$ref": "#/$defs/tokens"
+        },
+        "models": {
+          "$ref": "#/$defs/modelRanking",
+          "description": "The models of the model responses. Each response counts once."
         }
       }
     }

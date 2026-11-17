@@ -1,0 +1,2 @@
+{"timestamp":"2026-10-02T21:40:00.000Z","type":"session_meta","payload":{"id":"01a00000-0000-7000-8000-00000000000d","session_id":"01a00000-0000-7000-8000-00000000000d","timestamp":"2026-10-02T21:40:00.000Z","cwd":"/home/dev/api","originator":"codex-tui","cli_version":"0.169.0","source":"vscode"}}
+{"timestamp":"2026-10-02T21:40:00.100Z","type":"event_msg","payload":{"type":"task_started","turn_id":"turn-d1"}}

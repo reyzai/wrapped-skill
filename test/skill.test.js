@@ -7,3 +7,17 @@ test('the skill folder holds a SKILL.md named wrapped', async () => {
 
   assert.match(skill, /^---\nname: wrapped\ndescription: .+\n---\n/);
 });
+
+test('the consent text names each history that the script reads', async () => {
+  const skill = await readFile(new URL('../skills/wrapped/SKILL.md', import.meta.url), 'utf8');
+  const consent = skill.slice(skill.indexOf('## 1.'), skill.indexOf('## 2.'));
+
+  for (const history of [
+    '~/.claude/history.jsonl',
+    '~/.claude/projects/',
+    '~/.codex/history.jsonl',
+    '~/.codex/sessions/',
+  ]) {
+    assert.ok(consent.includes(history), history);
+  }
+});

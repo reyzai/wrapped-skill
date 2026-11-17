@@ -5,6 +5,7 @@ import { readFile } from 'node:fs/promises';
 import { test } from 'node:test';
 
 import {
+  MAX_OWNER_NAME_LENGTH,
   MAX_TOP_NAMES,
   NAME_PATTERN,
   SCHEMA_VERSION,
@@ -28,7 +29,8 @@ const PROFILE = {
     tokens: { cacheCreationInput: 450, cacheReadInput: 6900, input: 118, output: 300 },
     transcriptPeriod: { end: '2026-10-02', start: '2026-10-01' },
   },
-  schemaVersion: '1.0.0',
+  ownerName: 'Ada Lovelace',
+  schemaVersion: '1.1.0',
 };
 
 function withSkillName(name) {
@@ -39,6 +41,18 @@ function withSkillName(name) {
 
 test('accepts a complete profile', () => {
   assert.ok(validate(PROFILE), JSON.stringify(validate.errors));
+});
+
+test('accepts a 1.0.0 profile with no owner name', () => {
+  const { ownerName: _ownerName, ...profile } = PROFILE;
+
+  assert.ok(validate({ ...profile, schemaVersion: '1.0.0' }), JSON.stringify(validate.errors));
+});
+
+test('refuses an owner name that is empty, too long or holds a control character', () => {
+  assert.equal(validate({ ...PROFILE, ownerName: '' }), false);
+  assert.equal(validate({ ...PROFILE, ownerName: 'a'.repeat(MAX_OWNER_NAME_LENGTH + 1) }), false);
+  assert.equal(validate({ ...PROFILE, ownerName: 'Ada\nLovelace' }), false);
 });
 
 test('refuses a field that the schema does not name', () => {
@@ -59,9 +73,10 @@ test('refuses a period day that is not a calendar date', () => {
   assert.equal(validate(profile), false);
 });
 
-test('agrees with the script on the version, the name pattern and the list cap', () => {
-  assert.equal(SCHEMA.properties.schemaVersion.const, SCHEMA_VERSION);
+test('agrees with the script on the version, the name pattern and the caps', () => {
+  assert.ok(SCHEMA.properties.schemaVersion.enum.includes(SCHEMA_VERSION));
   assert.ok(SCHEMA.$id.endsWith(`/${SCHEMA_VERSION}.json`), SCHEMA.$id);
   assert.equal(SCHEMA.$defs.name.pattern, NAME_PATTERN.source);
   assert.equal(SCHEMA.$defs.ranking.properties.top.maxItems, MAX_TOP_NAMES);
+  assert.equal(SCHEMA.properties.ownerName.maxLength, MAX_OWNER_NAME_LENGTH);
 });

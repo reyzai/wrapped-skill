@@ -1,11 +1,23 @@
+import { execFile } from 'node:child_process';
 import { createReadStream } from 'node:fs';
-import { readdir, writeFile } from 'node:fs/promises';
+import { mkdir, readdir, readFile, writeFile } from 'node:fs/promises';
 import { homedir } from 'node:os';
-import { basename, join } from 'node:path';
-import { parseArgs } from 'node:util';
+import { basename, dirname, join } from 'node:path';
+import { parseArgs, promisify } from 'node:util';
 
 // The `$id` of `schema/profile.schema.json` holds the same version.
-export const SCHEMA_VERSION = '1.0.0';
+export const SCHEMA_VERSION = '1.1.0';
+
+// The schema holds the same cap.
+export const MAX_OWNER_NAME_LENGTH = 100;
+
+const DEFAULT_ORIGIN = 'https://wrapped.reyz.ai';
+const UPLOAD_TIMEOUT_MS = 30_000;
+const CREATED = 201;
+const NO_CONTENT = 204;
+const NOT_FOUND = 404;
+const LAST_C0_CONTROL = 0x1f;
+const DELETE = 0x7f;
 
 // People write skill and command names. Each name leaves the machine as typed. The schema holds
 // the same pattern.
@@ -415,14 +427,171 @@ async function buildProfile(claudeConfigDir) {
   };
 }
 
-if (import.meta.main) {
-  const { values: options } = parseArgs({ options: { output: { type: 'string' } } });
-  const claudeConfigDir = process.env.CLAUDE_CONFIG_DIR || join(homedir(), '.claude');
-  const payload = `${JSON.stringify(await buildProfile(claudeConfigDir), null, 2)}\n`;
+class UploadError extends Error {}
 
-  if (options.output === undefined) {
-    process.stdout.write(payload);
+// The schema refuses these characters in the owner name.
+function isControlCharacter(character) {
+  const codePoint = character.codePointAt(0);
+
+  return codePoint <= LAST_C0_CONTROL || codePoint === DELETE;
+}
+
+// Git exits with an error when the name is not set, and the spawn fails when git is missing.
+// Both give no owner name.
+async function readOwnerName() {
+  try {
+    const { stdout } = await promisify(execFile)('git', ['config', '--global', 'user.name']);
+    const printable = [...stdout.trim()].filter((character) => !isControlCharacter(character));
+    const capped = printable.slice(0, MAX_OWNER_NAME_LENGTH).join('').trim();
+
+    return capped === '' ? undefined : capped;
+  } catch {
+    return undefined;
+  }
+}
+
+// The user config folder, so that a new install of the skill keeps the saved upload tokens.
+function getUploadsPath() {
+  const configHome =
+    process.platform === 'win32'
+      ? process.env.APPDATA || join(homedir(), 'AppData', 'Roaming')
+      : process.env.XDG_CONFIG_HOME || join(homedir(), '.config');
+
+  return join(configHome, 'reyz-wrapped', 'uploads.json');
+}
+
+// The file maps each site origin to the slug and the upload token of its profile.
+async function readUploads(uploadsPath) {
+  try {
+    return JSON.parse(await readFile(uploadsPath, 'utf8'));
+  } catch (error) {
+    if (error.code === 'ENOENT') {
+      return {};
+    }
+
+    throw error;
+  }
+}
+
+// Only the owner can read the file, because the upload token in it replaces the profile.
+async function saveUploads(uploadsPath, uploads) {
+  await mkdir(dirname(uploadsPath), { mode: 0o700, recursive: true });
+  await writeFile(uploadsPath, `${JSON.stringify(uploads, null, 2)}\n`, { mode: 0o600 });
+}
+
+function describeRefusal(status, uploadsPath) {
+  switch (status) {
+    case 401: {
+      return `The site refused the saved upload token. Delete ${uploadsPath} to get a new story link.`;
+    }
+    case 413: {
+      return 'The site refused the profile because it is too large.';
+    }
+    case 422: {
+      return 'The site refused the profile shape. Install the latest version of the skill.';
+    }
+    case 429: {
+      return 'The site got too many uploads from this address. Try again in one minute.';
+    }
+    default: {
+      return `The site answered HTTP ${status}.`;
+    }
+  }
+}
+
+async function sendRequest(url, init) {
+  try {
+    return await fetch(url, { ...init, signal: AbortSignal.timeout(UPLOAD_TIMEOUT_MS) });
+  } catch (error) {
+    throw new UploadError(`The upload to ${new URL(url).origin} failed: ${error.message}`);
+  }
+}
+
+// A saved profile that the site no longer holds gets a new slug.
+async function sendProfile({ body, origin, saved, uploadsPath }) {
+  const headers = { 'content-type': 'application/json' };
+
+  if (saved !== undefined) {
+    const response = await sendRequest(`${origin}/api/profiles/${encodeURIComponent(saved.slug)}`, {
+      body,
+      headers: { ...headers, authorization: `Bearer ${saved.uploadToken}` },
+      method: 'PUT',
+    });
+
+    if (response.status === NO_CONTENT) {
+      return saved;
+    }
+
+    if (response.status !== NOT_FOUND) {
+      throw new UploadError(describeRefusal(response.status, uploadsPath));
+    }
+  }
+
+  const response = await sendRequest(`${origin}/api/profiles`, { body, headers, method: 'POST' });
+
+  if (response.status !== CREATED) {
+    throw new UploadError(describeRefusal(response.status, uploadsPath));
+  }
+
+  const { slug, uploadToken } = await response.json();
+
+  if (typeof slug !== 'string' || typeof uploadToken !== 'string') {
+    throw new UploadError('The site answered without a slug and an upload token.');
+  }
+
+  return { slug, uploadToken };
+}
+
+// Prints the story link only. The upload token stays in the file, out of the agent transcript.
+async function uploadProfile(claudeConfigDir) {
+  const origin = new URL(process.env.REYZ_WRAPPED_ORIGIN || DEFAULT_ORIGIN).origin;
+  const uploadsPath = getUploadsPath();
+  const uploads = await readUploads(uploadsPath);
+  const ownerName = await readOwnerName();
+  const profile = { ...(await buildProfile(claudeConfigDir)), ownerName };
+
+  const sent = await sendProfile({
+    body: JSON.stringify(profile),
+    origin,
+    saved: uploads[origin],
+    uploadsPath,
+  });
+
+  await saveUploads(uploadsPath, { ...uploads, [origin]: sent });
+
+  process.stdout.write(`Story link: ${origin}/s/${sent.slug}\n`);
+  process.stdout.write(
+    ownerName === undefined
+      ? 'Owner name: none. Set one with `git config --global user.name`.\n'
+      : `Owner name: ${ownerName}\n`,
+  );
+}
+
+if (import.meta.main) {
+  const { values: options } = parseArgs({
+    options: { output: { type: 'string' }, upload: { type: 'boolean' } },
+  });
+
+  const claudeConfigDir = process.env.CLAUDE_CONFIG_DIR || join(homedir(), '.claude');
+
+  if (options.upload) {
+    try {
+      await uploadProfile(claudeConfigDir);
+    } catch (error) {
+      if (!(error instanceof UploadError)) {
+        throw error;
+      }
+
+      process.stderr.write(`${error.message}\n`);
+      process.exitCode = 1;
+    }
   } else {
-    await writeFile(options.output, payload);
+    const payload = `${JSON.stringify(await buildProfile(claudeConfigDir), null, 2)}\n`;
+
+    if (options.output === undefined) {
+      process.stdout.write(payload);
+    } else {
+      await writeFile(options.output, payload);
+    }
   }
 }

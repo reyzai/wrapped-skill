@@ -56,6 +56,21 @@ Claude Code deletes transcripts in `~/.claude/projects/` after the number of day
 - Time spent. The records hold timestamps, not active time.
 - Use on another machine, or in the Claude apps outside Claude Code.
 
+## Upload the profile
+
+The skill asks for consent first. After a yes, it runs the script in upload mode:
+
+```sh
+node skills/wrapped/scripts/build-profile.mjs --upload
+```
+
+- The script adds the global git user name (`git config --global user.name`) to the payload as `ownerName`. A machine with no name uploads none.
+- The first upload sends `POST /api/profiles`. The site answers a slug and an upload token.
+- The script saves the slug and the token in `reyz-wrapped/uploads.json` in the user config folder: `$XDG_CONFIG_HOME` or `~/.config`, and `%APPDATA%` on Windows. Only the owner can read the file.
+- A later upload sends `PUT /api/profiles/<slug>` with the saved token, so the same link updates. When the site no longer holds the profile, the script makes a new one.
+- The script prints the story link, `https://wrapped.reyz.ai/s/<slug>`, and the owner name. It never prints the upload token, so the token stays out of the agent transcript.
+- Set `REYZ_WRAPPED_ORIGIN` to upload to another site, such as staging. The file keeps one profile for each origin.
+
 ## Develop
 
 You need Node.js 26 (LTS) and pnpm.

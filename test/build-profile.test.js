@@ -30,7 +30,7 @@ const EMPTY_PROFILE = {
     tokens: { cacheCreationInput: 0, cacheReadInput: 0, input: 0, output: 0 },
     transcriptPeriod: null,
   },
-  schemaVersion: '1.0.0',
+  schemaVersion: '1.1.0',
 };
 
 const runScript = promisify(execFile);

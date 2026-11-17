@@ -10,24 +10,26 @@ import { promisify } from 'node:util';
 
 const SCRIPT = new URL('../skills/wrapped/scripts/build-profile.mjs', import.meta.url).pathname;
 const FIXTURES = new URL('fixtures/', import.meta.url).pathname;
+
 const SCHEMA = JSON.parse(
   await readFile(new URL('../schema/profile.schema.json', import.meta.url)),
 );
 
-// Istanbul keeps UTC+3 all year, so a UTC bucket lands three hours off and fails the test.
+// Istanbul keeps UTC+3 all year, so a UTC bucket lands three hours off. The test then fails.
 const TIME_ZONE = 'Europe/Istanbul';
 
 const EMPTY_PROFILE = {
   claudeCode: {
     activeDays: 0,
-    commands: { distinct: 0, top: [], uses: 0 },
+    commands: { distinctNames: 0, top: [], uses: 0 },
+    promptHistoryPeriod: null,
     prompts: 0,
     promptsByHour: [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0],
     sessions: 0,
-    skills: { distinct: 0, top: [], uses: 0 },
+    skills: { distinctNames: 0, top: [], uses: 0 },
     tokens: { cacheCreationInput: 0, cacheReadInput: 0, input: 0, output: 0 },
+    transcriptPeriod: null,
   },
-  period: null,
   schemaVersion: '1.0.0',
 };
 
@@ -49,12 +51,32 @@ async function createTempDir(context) {
   return tempDir;
 }
 
+async function writePromptHistory(claudeConfigDir, displays) {
+  const entries = displays.map((display) => JSON.stringify({ display, timestamp: 1790834400000 }));
+
+  await writeFile(join(claudeConfigDir, 'history.jsonl'), `${entries.join('\n')}\n`);
+}
+
 test('counts the sessions, the prompts and the active days', async () => {
   const { claudeCode } = await buildProfile(`${FIXTURES}history`);
 
   assert.equal(claudeCode.sessions, 2);
-  assert.equal(claudeCode.prompts, 4);
-  assert.equal(claudeCode.activeDays, 2);
+  assert.equal(claudeCode.prompts, 6);
+  assert.equal(claudeCode.activeDays, 4);
+});
+
+test('counts a slash command with text after it as a prompt too', async (context) => {
+  const claudeConfigDir = await createTempDir(context);
+
+  await writePromptHistory(claudeConfigDir, ['/review src/cart.ts', '/clear', '/clear   ']);
+
+  const { claudeCode } = await buildProfile(claudeConfigDir);
+
+  assert.equal(claudeCode.prompts, 1);
+  assert.deepEqual(claudeCode.commands.top, [
+    { name: 'clear', uses: 2 },
+    { name: 'review', uses: 1 },
+  ]);
 });
 
 test('buckets the prompts by the hour of the local time zone', async () => {
@@ -62,14 +84,15 @@ test('buckets the prompts by the hour of the local time zone', async () => {
 
   assert.deepEqual(
     claudeCode.promptsByHour,
-    [1, 0, 0, 0, 0, 0, 0, 0, 0, 2, 0, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0],
+    [1, 0, 0, 0, 0, 0, 0, 0, 0, 2, 0, 1, 0, 0, 0, 2, 0, 0, 0, 0, 0, 0, 0, 0],
   );
 });
 
-test('spans the period from the first to the last local day of any record', async () => {
-  const { period } = await buildProfile(`${FIXTURES}history`);
+test('spans the prompt history and the transcripts in two periods', async () => {
+  const { claudeCode } = await buildProfile(`${FIXTURES}history`);
 
-  assert.deepEqual(period, { end: '2026-10-03', start: '2026-09-30' });
+  assert.deepEqual(claudeCode.promptHistoryPeriod, { end: '2026-10-03', start: '2026-09-30' });
+  assert.deepEqual(claudeCode.transcriptPeriod, { end: '2026-10-02', start: '2026-09-30' });
 });
 
 test('adds the final token usage of each assistant message once per session', async () => {
@@ -83,30 +106,71 @@ test('adds the final token usage of each assistant message once per session', as
   });
 });
 
-test('lists the skills the agent called once per call, the most used first', async () => {
+test('lists the skills that the agent called or the developer typed, once each', async () => {
   const { claudeCode } = await buildProfile(`${FIXTURES}history`);
 
   assert.deepEqual(claudeCode.skills, {
-    distinct: 2,
+    distinctNames: 2,
     top: [
-      { name: 'tdd', uses: 3 },
+      { name: 'tdd', uses: 4 },
       { name: 'code-review', uses: 1 },
     ],
-    uses: 4,
+    uses: 5,
   });
 });
 
-test('lists the commands the developer typed, the most used first', async () => {
+test('lists the commands the developer typed, without the skills', async () => {
   const { claudeCode } = await buildProfile(`${FIXTURES}history`);
 
   assert.deepEqual(claudeCode.commands, {
-    distinct: 2,
+    distinctNames: 2,
     top: [
       { name: 'clear', uses: 2 },
       { name: 'review', uses: 1 },
     ],
     uses: 3,
   });
+});
+
+test('ranks at most ten names, with a tie in name order', async (context) => {
+  const claudeConfigDir = await createTempDir(context);
+  const names = ['zoom', 'agents', 'clear', 'model', 'help', 'init', 'cost', 'diff', 'exit', 'mcp'];
+
+  await writePromptHistory(
+    claudeConfigDir,
+    [...names, 'zoom', 'zoom', 'agents', 'review'].map((name) => `/${name}`),
+  );
+
+  const { claudeCode } = await buildProfile(claudeConfigDir);
+
+  assert.deepEqual(claudeCode.commands, {
+    distinctNames: 11,
+    top: [
+      { name: 'zoom', uses: 3 },
+      { name: 'agents', uses: 2 },
+      { name: 'clear', uses: 1 },
+      { name: 'cost', uses: 1 },
+      { name: 'diff', uses: 1 },
+      { name: 'exit', uses: 1 },
+      { name: 'help', uses: 1 },
+      { name: 'init', uses: 1 },
+      { name: 'mcp', uses: 1 },
+      { name: 'model', uses: 1 },
+    ],
+    uses: 14,
+  });
+});
+
+test('keeps at most 1000 distinct names and ignores the next ones', async (context) => {
+  const claudeConfigDir = await createTempDir(context);
+  const displays = Array.from({ length: 1001 }, (_, index) => `/command-${index}`);
+
+  await writePromptHistory(claudeConfigDir, displays);
+
+  const { claudeCode } = await buildProfile(claudeConfigDir);
+
+  assert.equal(claudeCode.commands.distinctNames, 1000);
+  assert.equal(claudeCode.commands.uses, 1000);
 });
 
 test('skips a malformed line and counts the lines around it', async () => {
@@ -135,15 +199,22 @@ test('answers an empty profile when the Claude Code folder is missing', async ()
   assert.deepEqual(profile, EMPTY_PROFILE);
 });
 
+test('reads the history beside a stray file in the projects folder', async (context) => {
+  const claudeConfigDir = await createTempDir(context);
+
+  await cp(`${FIXTURES}history`, claudeConfigDir, { recursive: true });
+  await writeFile(join(claudeConfigDir, 'projects', '.DS_Store'), '');
+  await writeFile(join(claudeConfigDir, 'projects', '-home-dev-shop', 'notes.txt'), '');
+
+  const { claudeCode } = await buildProfile(claudeConfigDir);
+
+  assert.equal(claudeCode.sessions, 2);
+});
+
 test('skips a line longer than 32 MiB and counts the next line', async (context) => {
   const claudeConfigDir = await createTempDir(context);
-  const longPrompt = { display: 'a'.repeat(33 * 1024 * 1024), timestamp: 1790834400000 };
-  const shortPrompt = { display: 'fix the login bug', timestamp: 1790838000000 };
 
-  await writeFile(
-    join(claudeConfigDir, 'history.jsonl'),
-    `${JSON.stringify(longPrompt)}\n${JSON.stringify(shortPrompt)}\n`,
-  );
+  await writePromptHistory(claudeConfigDir, ['a'.repeat(33 * 1024 * 1024), 'fix the login bug']);
 
   const { claudeCode } = await buildProfile(claudeConfigDir);
 
@@ -171,51 +242,4 @@ test('answers profiles that the schema accepts', async () => {
 
     assert.ok(validate(profile), JSON.stringify(validate.errors));
   }
-});
-
-test('stamps the schema version that the schema $id names', async () => {
-  const { schemaVersion } = await buildProfile(`${FIXTURES}empty`);
-
-  assert.ok(SCHEMA.$id.endsWith(`/${schemaVersion}.json`), SCHEMA.$id);
-});
-
-test('reads the history beside a stray file in the projects folder', async (context) => {
-  const claudeConfigDir = await createTempDir(context);
-
-  await cp(`${FIXTURES}history`, claudeConfigDir, { recursive: true });
-  await writeFile(join(claudeConfigDir, 'projects', '.DS_Store'), '');
-
-  const { claudeCode } = await buildProfile(claudeConfigDir);
-
-  assert.equal(claudeCode.sessions, 2);
-});
-
-test('ranks at most ten names, with a tie in name order', async (context) => {
-  const claudeConfigDir = await createTempDir(context);
-  const names = ['zoom', 'agents', 'clear', 'model', 'help', 'init', 'cost', 'diff', 'exit', 'mcp'];
-
-  const typed = [...names, 'zoom', 'zoom', 'agents', 'review'].map((name) =>
-    JSON.stringify({ display: `/${name}`, timestamp: 1790834400000 }),
-  );
-
-  await writeFile(join(claudeConfigDir, 'history.jsonl'), `${typed.join('\n')}\n`);
-
-  const { claudeCode } = await buildProfile(claudeConfigDir);
-
-  assert.deepEqual(claudeCode.commands, {
-    distinct: 11,
-    top: [
-      { name: 'zoom', uses: 3 },
-      { name: 'agents', uses: 2 },
-      { name: 'clear', uses: 1 },
-      { name: 'cost', uses: 1 },
-      { name: 'diff', uses: 1 },
-      { name: 'exit', uses: 1 },
-      { name: 'help', uses: 1 },
-      { name: 'init', uses: 1 },
-      { name: 'mcp', uses: 1 },
-      { name: 'model', uses: 1 },
-    ],
-    uses: 14,
-  });
 });

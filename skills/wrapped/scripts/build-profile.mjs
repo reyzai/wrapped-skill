@@ -5,23 +5,119 @@ import { basename, join } from 'node:path';
 import { parseArgs } from 'node:util';
 
 // The `$id` of `schema/profile.schema.json` holds the same version.
-const SCHEMA_VERSION = '1.0.0';
+export const SCHEMA_VERSION = '1.0.0';
 
-// The reader skips a longer line, so one record cannot exhaust memory. The longest line in real
-// history was 4 MiB.
+// People write skill and command names. Each name leaves the machine as typed. The schema holds
+// the same pattern.
+export const NAME_PATTERN = /^[A-Za-z0-9][A-Za-z0-9_.:-]{0,99}$/u;
+
+export const MAX_TOP_NAMES = 10;
+
+// A counter ignores a new name past this bound. Real history held fewer than 30 names of a kind.
+const MAX_DISTINCT_NAMES = 1000;
+
+// The reader skips a longer line. The longest line in real history was 4 MiB.
 const MAX_LINE_BYTES = 32 * 1024 * 1024;
 
 const NEWLINE = 0x0a;
 const HOURS_PER_DAY = 24;
 const TRANSCRIPT_EXTENSION = '.jsonl';
 
-const COMMAND = /^\/([A-Za-z0-9][\w.:-]*)(?:\s|$)/u;
+const COMMAND_PATTERN = /^\/([A-Za-z0-9][\w.:-]*)(?:\s+([\s\S]*))?$/u;
 const BASH_MODE_PREFIX = '!';
 
-// People write skill and command names, and the names leave the machine. The script drops any
-// name that does not match, and the schema holds the same pattern.
-const NAME = /^[A-Za-z0-9][\w.:/-]{0,99}$/u;
-const MAX_TOP_NAMES = 10;
+// Claude Code writes the slash command that the developer typed in this tag.
+const TYPED_COMMAND_PATTERN = /<command-name>\/([^<]+)<\/command-name>/u;
+
+// Claude Code writes the text of a skill in a meta record that starts with this prefix.
+const SKILL_TEXT_PREFIX = 'Base directory for this skill';
+
+const ZERO_TOKENS = Object.freeze({
+  cacheCreationInput: 0,
+  cacheReadInput: 0,
+  input: 0,
+  output: 0,
+});
+
+class NameCounter {
+  #usesByName = new Map();
+
+  count(name) {
+    if (NAME_PATTERN.test(name)) {
+      this.#add(name, 1);
+    }
+  }
+
+  merge(counter) {
+    for (const [name, uses] of counter.#usesByName) {
+      this.#add(name, uses);
+    }
+  }
+
+  has(name) {
+    return this.#usesByName.has(name);
+  }
+
+  rank() {
+    const ranked = [...this.#usesByName]
+      .map(([name, uses]) => ({ name, uses }))
+      .toSorted(
+        (left, right) => right.uses - left.uses || left.name.localeCompare(right.name, 'en'),
+      );
+
+    return {
+      distinctNames: ranked.length,
+      top: ranked.slice(0, MAX_TOP_NAMES),
+      uses: ranked.reduce((total, entry) => total + entry.uses, 0),
+    };
+  }
+
+  #add(name, uses) {
+    const isFull = this.#usesByName.size >= MAX_DISTINCT_NAMES;
+
+    if (isFull && !this.#usesByName.has(name)) {
+      return;
+    }
+
+    this.#usesByName.set(name, (this.#usesByName.get(name) ?? 0) + uses);
+  }
+}
+
+class TimeRange {
+  #firstAt = Infinity;
+  #lastAt = -Infinity;
+
+  include(time) {
+    if (Number.isFinite(time)) {
+      this.#firstAt = Math.min(this.#firstAt, time);
+      this.#lastAt = Math.max(this.#lastAt, time);
+    }
+  }
+
+  merge(range) {
+    this.include(range.#firstAt);
+    this.include(range.#lastAt);
+  }
+
+  toPeriod() {
+    if (this.#firstAt > this.#lastAt) {
+      return null;
+    }
+
+    return {
+      end: TimeRange.#toLocalDay(this.#lastAt),
+      start: TimeRange.#toLocalDay(this.#firstAt),
+    };
+  }
+
+  static #toLocalDay(time) {
+    const date = new Date(time);
+    const month = String(date.getMonth() + 1).padStart(2, '0');
+    const day = String(date.getDate()).padStart(2, '0');
+
+    return `${date.getFullYear()}-${month}-${day}`;
+  }
+}
 
 async function* readLines(path) {
   let pieces = [];
@@ -88,37 +184,12 @@ async function listEntries(directory) {
   }
 }
 
-function toLocalDay(time) {
-  const date = new Date(time);
-  const month = String(date.getMonth() + 1).padStart(2, '0');
-  const day = String(date.getDate()).padStart(2, '0');
-
-  return `${date.getFullYear()}-${month}-${day}`;
-}
-
-function addUses(usesByName, name, uses) {
-  usesByName.set(name, (usesByName.get(name) ?? 0) + uses);
-}
-
-function rankNames(usesByName) {
-  const ranked = [...usesByName]
-    .map(([name, uses]) => ({ name, uses }))
-    .toSorted((left, right) => right.uses - left.uses || left.name.localeCompare(right.name, 'en'));
-
-  return {
-    distinct: ranked.length,
-    top: ranked.slice(0, MAX_TOP_NAMES),
-    uses: ranked.reduce((total, entry) => total + entry.uses, 0),
-  };
-}
-
-async function readPromptHistory(claudeConfigDir) {
+async function readPromptHistory(claudeConfigDir, skills) {
   const activeDays = new Set();
-  const commandUses = new Map();
+  const commands = new NameCounter();
   const promptsByHour = Array.from({ length: HOURS_PER_DAY }, () => 0);
+  const range = new TimeRange();
   let prompts = 0;
-  let firstAt = Infinity;
-  let lastAt = -Infinity;
 
   for await (const line of readLines(join(claudeConfigDir, 'history.jsonl'))) {
     const entry = parseRecord(line);
@@ -127,36 +198,27 @@ async function readPromptHistory(claudeConfigDir) {
       continue;
     }
 
-    firstAt = Math.min(firstAt, entry.timestamp);
-    lastAt = Math.max(lastAt, entry.timestamp);
+    range.include(entry.timestamp);
 
-    const command = COMMAND.exec(entry.display)?.[1];
+    const command = COMMAND_PATTERN.exec(entry.display);
+    const isBareCommand = command !== null && (command[2] ?? '').trim() === '';
 
-    if (command !== undefined) {
-      if (NAME.test(command)) {
-        addUses(commandUses, command, 1);
-      }
+    if (command !== null && !skills.has(command[1])) {
+      commands.count(command[1]);
+    }
 
+    if (isBareCommand || entry.display.startsWith(BASH_MODE_PREFIX)) {
       continue;
     }
 
-    if (entry.display.startsWith(BASH_MODE_PREFIX)) {
-      continue;
-    }
+    const typedAt = new Date(entry.timestamp);
 
     prompts += 1;
-    promptsByHour[new Date(entry.timestamp).getHours()] += 1;
-    activeDays.add(toLocalDay(entry.timestamp));
+    promptsByHour[typedAt.getHours()] += 1;
+    activeDays.add(typedAt.toDateString());
   }
 
-  return {
-    activeDays: activeDays.size,
-    commands: rankNames(commandUses),
-    firstAt,
-    lastAt,
-    prompts,
-    promptsByHour,
-  };
+  return { activeDays: activeDays.size, commands, prompts, promptsByHour, range };
 }
 
 function toTokenCount(value) {
@@ -172,50 +234,77 @@ function toTokens(usage) {
   };
 }
 
-function sumTokens(usages) {
-  const tokens = { cacheCreationInput: 0, cacheReadInput: 0, input: 0, output: 0 };
+function addTokens(total, usage) {
+  return {
+    cacheCreationInput: total.cacheCreationInput + usage.cacheCreationInput,
+    cacheReadInput: total.cacheReadInput + usage.cacheReadInput,
+    input: total.input + usage.input,
+    output: total.output + usage.output,
+  };
+}
 
-  for (const usage of usages) {
-    for (const kind of Object.keys(tokens)) {
-      tokens[kind] += usage[kind];
-    }
+function toText(message) {
+  if (typeof message?.content === 'string') {
+    return message.content;
   }
 
-  return tokens;
+  const blocks = Array.isArray(message?.content) ? message.content : [];
+
+  return blocks
+    .filter((block) => block?.type === 'text' && typeof block.text === 'string')
+    .map((block) => block.text)
+    .join('');
+}
+
+function toTypedCommand(record) {
+  const isTyped = record?.type === 'user' && record.isMeta !== true && record.isSidechain !== true;
+
+  return isTyped ? TYPED_COMMAND_PATTERN.exec(toText(record.message))?.[1] : undefined;
+}
+
+function isSkillText(record) {
+  const isMainMeta =
+    record?.type === 'user' && record.isMeta === true && record.isSidechain !== true;
+
+  return isMainMeta && toText(record.message).startsWith(SKILL_TEXT_PREFIX);
 }
 
 function toSkillCall(block) {
-  const isToolCall = block?.type === 'tool_use' && typeof block.id === 'string';
-  const skill = block?.input?.skill;
+  const isSkillCall = block?.type === 'tool_use' && block.name === 'Skill';
 
-  if (!isToolCall || block.name !== 'Skill' || typeof skill !== 'string' || !NAME.test(skill)) {
+  if (!isSkillCall || typeof block.id !== 'string' || typeof block.input?.skill !== 'string') {
     return undefined;
   }
 
-  return { id: block.id, skill };
+  return { id: block.id, skill: block.input.skill };
 }
 
 async function readSession(transcripts) {
-  // Claude Code writes one record for each content block of a message, and a forked subagent
-  // copies the records of its parent. Each record repeats the message id with a usage snapshot,
-  // and the last snapshot holds the most output tokens. The map holds one entry for each
-  // assistant message of one session, so it does not grow with the whole history. A copied
-  // record repeats its tool calls too, so the set holds the id of each skill call of the session.
+  // Claude Code writes one record for each content block of a message. A forked subagent copies
+  // the records of its parent. Each copy repeats the message id with a usage snapshot. The last
+  // snapshot holds the most output tokens.
+  // The map and the set hold one entry for each message and skill call of one session. Thus they
+  // do not grow with the whole history.
   const usageByMessage = new Map();
   const skillCallIds = new Set();
-  const skillUses = new Map();
-  let firstAt = Infinity;
-  let lastAt = -Infinity;
+  const skills = new NameCounter();
+  const range = new TimeRange();
 
   for (const transcript of transcripts) {
+    let previousCommand;
+
     for await (const line of readLines(transcript)) {
       const record = parseRecord(line);
-      const time = Date.parse(record?.timestamp);
 
-      if (Number.isFinite(time)) {
-        firstAt = Math.min(firstAt, time);
-        lastAt = Math.max(lastAt, time);
+      range.include(Date.parse(record?.timestamp));
+
+      // A typed skill writes its command record and then its text record. The text record of a
+      // Skill tool call comes after the tool result instead.
+      if (previousCommand !== undefined && isSkillText(record)) {
+        skills.count(previousCommand);
       }
+
+      previousCommand = toTypedCommand(record);
 
       const messageId = record?.message?.id;
 
@@ -238,17 +327,16 @@ async function readSession(transcripts) {
         }
 
         skillCallIds.add(skillCall.id);
-        addUses(skillUses, skillCall.skill, 1);
+        skills.count(skillCall.skill);
       }
     }
   }
 
   return {
-    firstAt,
     hasAssistantMessage: usageByMessage.size > 0,
-    lastAt,
-    skillUses,
-    tokens: sumTokens(usageByMessage.values()),
+    range,
+    skills,
+    tokens: [...usageByMessage.values()].reduce(addTokens, ZERO_TOKENS),
   };
 }
 
@@ -267,14 +355,16 @@ async function listSessionTranscripts(projectDir) {
   const transcriptsBySession = new Map();
 
   for (const entry of await listEntries(projectDir)) {
+    if (!isTranscript(entry) && !entry.isDirectory()) {
+      continue;
+    }
+
     const sessionId = basename(entry.name, TRANSCRIPT_EXTENSION);
     const transcripts = transcriptsBySession.get(sessionId) ?? [];
 
     if (isTranscript(entry)) {
       transcripts.push(join(projectDir, entry.name));
-    }
-
-    if (entry.isDirectory()) {
+    } else {
       transcripts.push(...(await listSubagentTranscripts(join(projectDir, entry.name))));
     }
 
@@ -286,67 +376,53 @@ async function listSessionTranscripts(projectDir) {
 
 async function readTranscripts(claudeConfigDir) {
   const projectsDir = join(claudeConfigDir, 'projects');
-  const skillUses = new Map();
-  let tokens = sumTokens([]);
+  const skills = new NameCounter();
+  const range = new TimeRange();
+  let tokens = ZERO_TOKENS;
   let sessions = 0;
-  let firstAt = Infinity;
-  let lastAt = -Infinity;
 
   for (const project of await listEntries(projectsDir)) {
     for (const transcripts of await listSessionTranscripts(join(projectsDir, project.name))) {
       const session = await readSession(transcripts);
 
       sessions += Number(session.hasAssistantMessage);
-      tokens = sumTokens([tokens, session.tokens]);
-
-      for (const [skill, uses] of session.skillUses) {
-        addUses(skillUses, skill, uses);
-      }
-
-      firstAt = Math.min(firstAt, session.firstAt);
-      lastAt = Math.max(lastAt, session.lastAt);
+      tokens = addTokens(tokens, session.tokens);
+      skills.merge(session.skills);
+      range.merge(session.range);
     }
   }
 
-  return { firstAt, lastAt, sessions, skills: rankNames(skillUses), tokens };
-}
-
-function toPeriod(firstAt, lastAt) {
-  if (firstAt > lastAt) {
-    return null;
-  }
-
-  return { end: toLocalDay(lastAt), start: toLocalDay(firstAt) };
+  return { range, sessions, skills, tokens };
 }
 
 async function buildProfile(claudeConfigDir) {
-  const promptHistory = await readPromptHistory(claudeConfigDir);
   const transcripts = await readTranscripts(claudeConfigDir);
+  const promptHistory = await readPromptHistory(claudeConfigDir, transcripts.skills);
 
   return {
     schemaVersion: SCHEMA_VERSION,
-    period: toPeriod(
-      Math.min(promptHistory.firstAt, transcripts.firstAt),
-      Math.max(promptHistory.lastAt, transcripts.lastAt),
-    ),
     claudeCode: {
-      sessions: transcripts.sessions,
+      promptHistoryPeriod: promptHistory.range.toPeriod(),
       prompts: promptHistory.prompts,
       activeDays: promptHistory.activeDays,
       promptsByHour: promptHistory.promptsByHour,
+      commands: promptHistory.commands.rank(),
+      transcriptPeriod: transcripts.range.toPeriod(),
+      sessions: transcripts.sessions,
       tokens: transcripts.tokens,
-      skills: transcripts.skills,
-      commands: promptHistory.commands,
+      skills: transcripts.skills.rank(),
     },
   };
 }
 
-const { values: options } = parseArgs({ options: { output: { type: 'string' } } });
-const claudeConfigDir = process.env.CLAUDE_CONFIG_DIR || join(homedir(), '.claude');
-const json = `${JSON.stringify(await buildProfile(claudeConfigDir), null, 2)}\n`;
+if (import.meta.main) {
+  const { values: options } = parseArgs({ options: { output: { type: 'string' } } });
+  const claudeConfigDir = process.env.CLAUDE_CONFIG_DIR || join(homedir(), '.claude');
+  const payload = `${JSON.stringify(await buildProfile(claudeConfigDir), null, 2)}\n`;
 
-if (options.output === undefined) {
-  process.stdout.write(json);
-} else {
-  await writeFile(options.output, json);
+  if (options.output === undefined) {
+    process.stdout.write(payload);
+  } else {
+    await writeFile(options.output, payload);
+  }
 }

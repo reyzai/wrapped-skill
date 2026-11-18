@@ -279,6 +279,27 @@ test('adds the gaps under 15 minutes between the records of each Claude Code ses
   assert.equal(claudeCode.longestSessionHours, 2);
 });
 
+test('counts the time once when a subagent works beside the main thread', async (context) => {
+  const claudeConfigDir = await createTempDir(context);
+  const subagent = { ...toTranscriptRecord('assistant', '09:10'), isSidechain: true };
+
+  await writeTranscript(claudeConfigDir, 'session-a', [
+    ...['09:00', '09:05', '09:10', '09:15', '09:20', '09:25'].map((time) =>
+      toTranscriptRecord('user', time),
+    ),
+    toTranscriptRecord('assistant', '09:30'),
+  ]);
+
+  await writeTranscript(claudeConfigDir, 'session-a/subagents/agent-1', [
+    subagent,
+    { ...subagent, timestamp: '2026-10-01T09:20:00.000Z' },
+  ]);
+
+  const { claudeCode } = await buildProfile(claudeConfigDir);
+
+  assert.equal(claudeCode.activeHours, 0.5);
+});
+
 test('caps the longest session at the hours of a leap year', async (context) => {
   const claudeConfigDir = await createTempDir(context);
   const times = listTimesEveryTenMinutes('2025-01-01T00:00:00.000Z', 8790 * 6 + 1);

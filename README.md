@@ -196,7 +196,7 @@ Each agent block holds `activeHours` and `longestSessionHours`. Both come from t
 
 1. Skip a bare slash command and bash mode input, as the prompt count does.
 2. Skip each paste marker, such as `[Pasted text #1 +10 lines]` or `[Image #2]`.
-3. Split the rest at white space. Apply NFKC and lower case to each token. Remove the opening punctuation before it and the closing punctuation after it.
+3. Split the rest at white space. Apply NFKC and lower case to each token. Remove the opening punctuation before it and the closing punctuation after it, but not a slash, a backslash or an `@`.
 4. Count the token only when it is a countable word. A slash command name, a path, a URL or an email never is, because the slash or the `@` stays in the token.
 5. Upload the ten words with the most uses. A tie gives the first word in alphabetical order.
 

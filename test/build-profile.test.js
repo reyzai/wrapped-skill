@@ -215,6 +215,16 @@ test('counts a word in any case and with punctuation around it', async (context)
   assert.deepEqual(claudeCode.topWords, [{ uses: 4, word: 'page' }]);
 });
 
+test('counts no word with a slash, a backslash or an @ after it', async (context) => {
+  const claudeConfigDir = await createTempDir(context);
+
+  await writePromptHistory(claudeConfigDir, ['open test/ and bill@ and page\\']);
+
+  const { claudeCode } = await buildProfile(claudeConfigDir);
+
+  assert.deepEqual(claudeCode.topWords, [{ uses: 1, word: 'open' }]);
+});
+
 test('counts no word of a paste marker, a slash command name or bash mode input', async (context) => {
   const claudeConfigDir = await createTempDir(context);
 

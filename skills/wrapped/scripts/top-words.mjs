@@ -11,7 +11,10 @@ export const WORD_PATTERN = /^[a-z]+$/u;
 // Claude Code writes a marker such as `[Pasted text #1 +10 lines]` or `[Image #2]` for each paste.
 // The bound on the marker keeps the scan linear on a line with no closing bracket.
 const TOKEN_PATTERN = /\[(?:Pasted text|Image)\b[^\]]{0,40}\]|(\S+)/giu;
-const EDGE_PUNCTUATION_PATTERN = /^[\p{Ps}\p{Pi}"']+|[\p{Pe}\p{Pf}\p{Po}]+$/gu;
+
+// A slash, a backslash or an @ after a word marks a path or an email, which the quote scrub masks.
+// So they stay, and the token is no word.
+const EDGE_PUNCTUATION_PATTERN = /^[\p{Ps}\p{Pi}"']+|[[\p{Pe}\p{Pf}\p{Po}]--[\/\\@]]+$/gv;
 
 async function readWordList(fileName) {
   const words = new Set();

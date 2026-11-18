@@ -13,9 +13,10 @@ import {
   SWEAR_WORD_PATTERN,
 } from './quotes.mjs';
 import { isControlCharacter } from './scrub-quote.mjs';
+import { readCountableWords, WordCounter } from './top-words.mjs';
 
 // The `$id` of `schema/profile.schema.json` holds the same version.
-export const SCHEMA_VERSION = '1.3.0';
+export const SCHEMA_VERSION = '1.4.0';
 
 // The schema holds the same cap.
 export const MAX_OWNER_NAME_LENGTH = 100;
@@ -242,6 +243,7 @@ async function listEntries(directory) {
 async function readClaudePromptHistory(claudeConfigDir, skills) {
   const commands = new NameCounter();
   const promptTally = new PromptTally();
+  const words = new WordCounter(await readCountableWords());
 
   for await (const line of readLines(join(claudeConfigDir, 'history.jsonl'))) {
     const entry = parseRecord(line);
@@ -257,9 +259,13 @@ async function readClaudePromptHistory(claudeConfigDir, skills) {
     }
 
     promptTally.add(entry.display, entry.timestamp);
+
+    if (isPrompt(entry.display)) {
+      words.count(entry.display);
+    }
   }
 
-  return { commands, promptTally };
+  return { commands, promptTally, words };
 }
 
 // Codex CLI keeps no slash command in its history, and it writes `ts` in seconds.
@@ -630,6 +636,7 @@ async function readClaudeCode(claudeConfigDir) {
       ...promptHistory.promptTally.toBlockFields(),
       commands: promptHistory.commands.rank(),
       ...promptHistory.promptTally.toWordFields(),
+      topWords: promptHistory.words.rank(),
       ...transcripts.transcriptTally.toBlockFields(),
       skills: transcripts.skills.rank(),
       stops: transcripts.stops.toStops(),

@@ -1,15 +1,15 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
-  "$id": "https://wrapped.reyz.ai/schemas/profile/1.3.0.json",
+  "$id": "https://wrapped.reyz.ai/schemas/profile/1.4.0.json",
   "title": "Profile",
-  "description": "The owner name, and the numbers and name lists that the wrapped skill computes from the local history of each coding agent. Each agent has its own block, so each name list and each number belongs to one agent. The Claude Code block also holds short quotes of prompts. The agent picks each quote from a sample, and the script masks it. Apart from the quotes, the payload holds no prompt text, no path and no project name.",
+  "description": "The owner name, and the numbers and name lists that the wrapped skill computes from the local history of each coding agent. Each agent has its own block, so each name list and each number belongs to one agent. The Claude Code block also holds short quotes of prompts and the words that the developer typed most often. The agent picks each quote from a sample, and the script masks it. Each word is in a fixed list of common English words. Apart from the quotes and the words, the payload holds no prompt text, no path and no project name.",
   "type": "object",
   "additionalProperties": false,
   "required": ["schemaVersion"],
   "properties": {
     "schemaVersion": {
       "description": "The version in the $id of the schema that the payload follows.",
-      "enum": ["1.0.0", "1.1.0", "1.2.0", "1.3.0"]
+      "enum": ["1.0.0", "1.1.0", "1.2.0", "1.3.0", "1.4.0"]
     },
     "ownerName": {
       "description": "The global git user name of the developer. The story shows it. Added in 1.1.0.",
@@ -218,6 +218,33 @@
         }
       }
     },
+    "word": {
+      "description": "A lower-case word of the common English word list that the skill ships.",
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 15,
+      "pattern": "^[a-z]+$"
+    },
+    "topWords": {
+      "description": "The words that the developer typed most often in prompts, at most ten, by uses and then by word. A word counts only when it is in the common English word list, is no stop word, and passes the quote scrub unchanged. Added in 1.4.0.",
+      "type": "array",
+      "maxItems": 10,
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["word", "uses"],
+        "properties": {
+          "word": {
+            "$ref": "#/$defs/word"
+          },
+          "uses": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 9007199254740991
+          }
+        }
+      }
+    },
     "stops": {
       "description": "The times that the user stopped the agent in the main thread. Added in 1.3.0.",
       "type": "object",
@@ -291,7 +318,7 @@
       "properties": {
         "promptHistoryPeriod": {
           "$ref": "#/$defs/period",
-          "description": "The period of `history.jsonl`. It covers `prompts`, `activeDays`, `promptsByHour` and `commands`."
+          "description": "The period of `history.jsonl`. It covers `prompts`, `activeDays`, `promptsByHour`, `commands`, the `promptsWith…` counts, `repeatedPrompts` and `topWords`."
         },
         "prompts": {
           "$ref": "#/$defs/count",
@@ -342,6 +369,9 @@
         "promptsWithSwearWord": {
           "$ref": "#/$defs/count",
           "description": "Prompts that hold a word of the fixed swear word list in the README. Added in 1.3.0."
+        },
+        "topWords": {
+          "$ref": "#/$defs/topWords"
         },
         "stops": {
           "$ref": "#/$defs/stops"

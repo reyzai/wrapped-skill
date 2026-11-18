@@ -28,6 +28,7 @@ Run no command and read no file before the developer answers. Show this text as 
 > - The names of your ten most used Claude Code skills and slash commands, as you typed them, with their counts.
 > - For each agent, the names of its ten most used models, with their counts. A model name uploads only when it starts with `claude-`, `gpt-`, `chatgpt-`, `codex-` or `o` and a digit. Every other model name uploads as `other`.
 > - For Claude Code, counts of repeated prompts, and of prompts that say "please", "thanks" or a swear word.
+> - For Claude Code, the ten words you typed most often in prompts, with their counts. A word uploads only when it is in a fixed list of about 11 000 common English words. Common words that are also names, such as "bill" or "atlas", can upload.
 > - For Claude Code, counts of the times you stopped the agent or denied a tool, and the day with the most stops.
 > - For Claude Code, counts of the times the agent said "You're absolutely right" or apologized.
 > - At most ten short quotes of your own Claude Code prompts, each at most 80 characters.
@@ -36,7 +37,7 @@ Run no command and read no file before the developer answers. Show this text as 
 >   - The script drops a candidate with a key shape, a password word, code or a paste.
 >   - This agent picks only quotes with no code and no names of people, places, companies, projects or addresses.
 >
-> Apart from the quotes, it uploads no prompt text, no code, no file path and no project name. The quotes reach the site before you see the story.
+> Apart from the quotes and the common words, it uploads no prompt text, no code, no file path and no project name. The quotes reach the site before you see the story.
 >
 > Anyone with the story link can see the story. No page lists stories.
 >

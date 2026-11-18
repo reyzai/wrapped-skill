@@ -112,6 +112,95 @@ test('counts repeated prompts and prompts that say please, thanks or a swear wor
   assert.equal(claudeCode.promptsWithSwearWord, 2);
 });
 
+test('ranks the words the developer typed most often, with a tie in word order', async () => {
+  const { claudeCode } = await buildProfile(`${FIXTURES}words`);
+
+  assert.deepEqual(claudeCode.topWords, [
+    { uses: 3, word: 'button' },
+    { uses: 3, word: 'fix' },
+    { uses: 3, word: 'tests' },
+    { uses: 2, word: 'failing' },
+    { uses: 2, word: 'page' },
+    { uses: 1, word: 'please' },
+    { uses: 1, word: 'rename' },
+    { uses: 1, word: 'still' },
+    { uses: 1, word: 'store' },
+  ]);
+});
+
+test('ranks at most ten words', async (context) => {
+  const claudeConfigDir = await createTempDir(context);
+
+  await writePromptHistory(claudeConfigDir, [
+    'one two three four five six seven eight nine ten eleven',
+    'eleven',
+  ]);
+
+  const { claudeCode } = await buildProfile(claudeConfigDir);
+
+  assert.equal(claudeCode.topWords.length, 10);
+  assert.deepEqual(claudeCode.topWords[0], { uses: 2, word: 'eleven' });
+  assert.equal(claudeCode.topWords.at(-1).word, 'three');
+});
+
+test('counts no stop word and no word outside the common word list', async (context) => {
+  const claudeConfigDir = await createTempDir(context);
+
+  await writePromptHistory(claudeConfigDir, ['ask Zorblax about the button', 'the the the']);
+
+  const { claudeCode } = await buildProfile(claudeConfigDir);
+
+  assert.deepEqual(claudeCode.topWords, [
+    { uses: 1, word: 'ask' },
+    { uses: 1, word: 'button' },
+  ]);
+});
+
+test('counts no common word that the quote scrub drops', async (context) => {
+  const claudeConfigDir = await createTempDir(context);
+
+  await writePromptHistory(claudeConfigDir, ['store the secret token', 'pass the pin']);
+
+  const { claudeCode } = await buildProfile(claudeConfigDir);
+
+  assert.deepEqual(claudeCode.topWords, [{ uses: 1, word: 'store' }]);
+});
+
+test('counts no word over the length cap', async (context) => {
+  const claudeConfigDir = await createTempDir(context);
+
+  await writePromptHistory(claudeConfigDir, ['responsibilities and representations']);
+
+  const { claudeCode } = await buildProfile(claudeConfigDir);
+
+  assert.deepEqual(claudeCode.topWords, [{ uses: 1, word: 'representations' }]);
+});
+
+test('counts a word in any case and with punctuation around it', async (context) => {
+  const claudeConfigDir = await createTempDir(context);
+
+  await writePromptHistory(claudeConfigDir, ['Page, PAGE! (page) "page"...']);
+
+  const { claudeCode } = await buildProfile(claudeConfigDir);
+
+  assert.deepEqual(claudeCode.topWords, [{ uses: 4, word: 'page' }]);
+});
+
+test('counts no word of a paste marker, a slash command name or bash mode input', async (context) => {
+  const claudeConfigDir = await createTempDir(context);
+
+  await writePromptHistory(claudeConfigDir, [
+    '[Pasted text #1 +10 lines] [Image #2] page',
+    '/review page',
+    '/clear',
+    '!git status',
+  ]);
+
+  const { claudeCode } = await buildProfile(claudeConfigDir);
+
+  assert.deepEqual(claudeCode.topWords, [{ uses: 2, word: 'page' }]);
+});
+
 test('counts the user stops once each and marks the local day with the most', async () => {
   const { claudeCode } = await buildProfile(`${FIXTURES}stops`);
 
@@ -316,6 +405,7 @@ test('answers profiles that the schema accepts', async () => {
     [MISSING, `${FIXTURES}codex`],
     [`${FIXTURES}history`, `${FIXTURES}codex`],
     [`${FIXTURES}stops`, MISSING],
+    [`${FIXTURES}words`, MISSING],
   ];
 
   for (const [claudeConfigDir, codexHome] of machines) {
@@ -480,10 +570,18 @@ test('sends no command or skill ranking for Codex CLI, whose history holds none'
   assert.equal(Object.hasOwn(codex, 'skills'), false);
 });
 
-test('sends no word counts, stops, agent phrases or quotes for Codex CLI', async () => {
+test('sends no word counts, top words, stops, agent phrases or quotes for Codex CLI', async () => {
   const { codex } = await buildProfile(MISSING, `${FIXTURES}codex`);
+  const fields = [
+    'repeatedPrompts',
+    'promptsWithPlease',
+    'topWords',
+    'stops',
+    'agentPhrases',
+    'quotes',
+  ];
 
-  for (const field of ['repeatedPrompts', 'promptsWithPlease', 'stops', 'agentPhrases', 'quotes']) {
+  for (const field of fields) {
     assert.equal(Object.hasOwn(codex, field), false, field);
   }
 });

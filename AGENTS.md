@@ -13,6 +13,7 @@ Write in Simplified Technical English (ASD-STE100) in chat and files.
 
 - `skills/wrapped/SKILL.md` is the skill. `npx skills add reyzai/wrapped-skill` installs the `skills/wrapped/` folder only.
 - `skills/wrapped/scripts/` holds the script that the skill ships.
+- `skills/wrapped/words/` holds the word lists that the script reads. `THIRD_PARTY_NOTICES` names their sources and licences.
 - `schema/` holds the JSON Schema of the payload. The Reyz Wrapped site reads the same schema.
 - `test/` holds the tests. `test/fixtures/` holds the fixture history.
 

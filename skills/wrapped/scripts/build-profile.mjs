@@ -43,6 +43,16 @@ const MAX_DISTINCT_NAMES = 1000;
 
 const HOURS_PER_DAY = 24;
 const MS_PER_SECOND = 1000;
+
+// Two records of a session less than 15 minutes apart mark active time between them. WakaTime
+// counts its heartbeats with the same default timeout.
+const IDLE_TIMEOUT_MS = 15 * 60 * MS_PER_SECOND;
+const MS_PER_TENTH_OF_AN_HOUR = 6 * 60 * MS_PER_SECOND;
+
+// The schema holds the same caps. Sessions that run at the same time each count, so the active
+// hours of an agent can pass the wall-clock hours. A session can last no longer than a leap year.
+export const MAX_ACTIVE_HOURS = 1_000_000;
+export const MAX_SESSION_HOURS = 8784;
 const TRANSCRIPT_EXTENSION = '.jsonl';
 
 // The set keeps one hash for each distinct prompt. It ignores a new prompt past this bound.
@@ -314,6 +324,32 @@ function subtractTokens(total, usage) {
   };
 }
 
+// Holds one time for each record of one session, so it never grows with the whole history. The
+// records of a subagent run beside the records of the main thread, so the times need a sort.
+class SessionActivity {
+  #times = [];
+
+  include(time) {
+    if (Number.isFinite(time)) {
+      this.#times.push(time);
+    }
+  }
+
+  countActiveMs() {
+    const times = this.#times.toSorted((left, right) => left - right);
+
+    return times.slice(1).reduce((activeMs, time, index) => {
+      const gap = time - times[index];
+
+      return gap < IDLE_TIMEOUT_MS ? activeMs + gap : activeMs;
+    }, 0);
+  }
+}
+
+function toHours(ms, maxHours) {
+  return Math.min(Math.round(ms / MS_PER_TENTH_OF_AN_HOUR) / 10, maxHours);
+}
+
 // Each agent adds up its transcripts by the same rules. A transcript is one Claude Code session or
 // one Codex CLI thread.
 class TranscriptTally {
@@ -321,18 +357,27 @@ class TranscriptTally {
   #range = new TimeRange();
   #sessions = 0;
   #tokens = ZERO_TOKENS;
+  #activeMs = 0;
+  #longestSessionMs = 0;
 
   add(transcript) {
     this.#sessions += Number(transcript.isSession);
     this.#tokens = addTokens(this.#tokens, transcript.tokens);
     this.#models.merge(transcript.models);
     this.#range.merge(transcript.range);
+
+    if (transcript.isSession) {
+      this.#activeMs += transcript.activeMs;
+      this.#longestSessionMs = Math.max(this.#longestSessionMs, transcript.activeMs);
+    }
   }
 
   toBlockFields() {
     return {
       transcriptPeriod: this.#range.toPeriod(),
       sessions: this.#sessions,
+      activeHours: toHours(this.#activeMs, MAX_ACTIVE_HOURS),
+      longestSessionHours: toHours(this.#longestSessionMs, MAX_SESSION_HOURS),
       tokens: this.#tokens,
       models: this.#models.rank(),
     };
@@ -510,6 +555,7 @@ async function readSession(transcripts) {
   const models = new NameCounter();
   const skills = new NameCounter();
   const range = new TimeRange();
+  const activity = new SessionActivity();
   const stops = new StopCounter();
   const agentPhrases = new AgentPhraseCounter();
 
@@ -518,8 +564,10 @@ async function readSession(transcripts) {
 
     for await (const line of readLines(transcript)) {
       const record = parseRecord(line);
+      const time = Date.parse(record?.timestamp);
 
-      range.include(Date.parse(record?.timestamp));
+      range.include(time);
+      activity.include(time);
 
       // A typed skill writes its command record and then its text record. The text record of a
       // Skill tool call comes after the tool result instead.
@@ -562,6 +610,7 @@ async function readSession(transcripts) {
   }
 
   return {
+    activeMs: activity.countActiveMs(),
     agentPhrases,
     isSession: usageByMessage.size > 0,
     models,
@@ -730,6 +779,8 @@ class ThreadTokens {
 async function readRollout(rollout) {
   const fileTokens = new ThreadTokens();
   const forkTokens = new ThreadTokens();
+  const fileActivity = new SessionActivity();
+  const forkActivity = new SessionActivity();
   const range = new TimeRange();
   let threadMeta;
   let hasForkEnd = false;
@@ -738,8 +789,10 @@ async function readRollout(rollout) {
   for await (const line of readLines(rollout)) {
     const record = parseRecord(line);
     const payload = record?.payload;
+    const time = Date.parse(record?.timestamp);
 
-    range.include(Date.parse(record?.timestamp));
+    range.include(time);
+    fileActivity.include(time);
 
     // A fork also holds the `session_meta` of its parent, after its own.
     if (record?.type === 'session_meta' && threadMeta === undefined) {
@@ -750,6 +803,10 @@ async function readRollout(rollout) {
       threadMeta?.forked_from_id !== undefined &&
       payload?.type === 'thread_settings_applied' &&
       payload.thread_id === threadMeta.id;
+
+    if (hasForkEnd) {
+      forkActivity.include(time);
+    }
 
     if (record?.type === 'turn_context') {
       model = payload?.model;
@@ -772,6 +829,7 @@ async function readRollout(rollout) {
     threadMeta?.source?.subagent === undefined && threadMeta?.source?.internal === undefined;
 
   return {
+    activeMs: (hasForkEnd ? forkActivity : fileActivity).countActiveMs(),
     isSession: isRootThread && threadTokens.hasResponse,
     models: threadTokens.models,
     range,

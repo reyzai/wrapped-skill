@@ -5,7 +5,9 @@ import { readFile } from 'node:fs/promises';
 import { test } from 'node:test';
 
 import {
+  MAX_ACTIVE_HOURS,
   MAX_OWNER_NAME_LENGTH,
+  MAX_SESSION_HOURS,
   MAX_TOP_NAMES,
   MODEL_VENDOR_PATTERN,
   NAME_PATTERN,
@@ -36,6 +38,8 @@ const PROFILE = {
     prompts: 4,
     promptsByHour: [1, 0, 0, 0, 0, 0, 0, 0, 0, 2, 0, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0],
     sessions: 2,
+    activeHours: 3.5,
+    longestSessionHours: 2.4,
     skills: { distinctNames: 1, top: [{ name: 'anthropic-skills:docx', uses: 3 }], uses: 3 },
     tokens: { cacheCreationInput: 450, cacheReadInput: 6900, input: 118, output: 300 },
     transcriptPeriod: { end: '2026-10-02', start: '2026-10-01' },
@@ -61,6 +65,8 @@ const PROFILE = {
     prompts: 3,
     promptsByHour: [1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0],
     sessions: 2,
+    activeHours: 1.2,
+    longestSessionHours: 0.7,
     tokens: { cacheCreationInput: 0, cacheReadInput: 2100, input: 1500, output: 180 },
     transcriptPeriod: { end: '2026-10-03', start: '2026-10-01' },
   },
@@ -78,7 +84,7 @@ const FIELDS_ADDED_IN_1_3_0 = [
   'quotes',
 ];
 
-const FIELDS_ADDED_IN_1_4_0 = ['topWords'];
+const FIELDS_ADDED_IN_1_4_0 = ['topWords', 'activeHours', 'longestSessionHours'];
 
 function withoutFields(block, fields) {
   return Object.fromEntries(Object.entries(block).filter(([field]) => !fields.includes(field)));
@@ -102,13 +108,29 @@ test('accepts a complete profile', () => {
   assert.ok(validate(PROFILE), JSON.stringify(validate.errors));
 });
 
-test('accepts a 1.3.0 profile with no top words', () => {
+test('accepts a 1.3.0 profile with no top words and no active hours', () => {
   const claudeCode = withoutFields(PROFILE.claudeCode, FIELDS_ADDED_IN_1_4_0);
+  const codex = withoutFields(PROFILE.codex, FIELDS_ADDED_IN_1_4_0);
 
   assert.ok(
-    validate({ ...PROFILE, claudeCode, schemaVersion: '1.3.0' }),
+    validate({ ...PROFILE, claudeCode, codex, schemaVersion: '1.3.0' }),
     JSON.stringify(validate.errors),
   );
+});
+
+test('refuses active hours below zero or over the cap', () => {
+  const values = [
+    ['activeHours', -0.1],
+    ['activeHours', MAX_ACTIVE_HOURS + 0.1],
+    ['longestSessionHours', -0.1],
+    ['longestSessionHours', MAX_SESSION_HOURS + 0.1],
+  ];
+
+  for (const [field, hours] of values) {
+    const codex = { ...PROFILE.codex, [field]: hours };
+
+    assert.equal(validate({ ...PROFILE, codex }), false, `${field}: ${hours}`);
+  }
 });
 
 test('refuses top words in the Codex CLI block', () => {
@@ -135,8 +157,10 @@ test('accepts a 1.2.0 profile with no counts and no quotes of 1.3.0', () => {
     ...FIELDS_ADDED_IN_1_4_0,
   ]);
 
+  const codex = withoutFields(PROFILE.codex, FIELDS_ADDED_IN_1_4_0);
+
   assert.ok(
-    validate({ ...PROFILE, claudeCode, schemaVersion: '1.2.0' }),
+    validate({ ...PROFILE, claudeCode, codex, schemaVersion: '1.2.0' }),
     JSON.stringify(validate.errors),
   );
 });
@@ -285,4 +309,6 @@ test('agrees with the script on the version, the name pattern and the caps', () 
   assert.equal(SCHEMA.$defs.topWords.maxItems, MAX_TOP_WORDS);
   assert.equal(SCHEMA.$defs.word.maxLength, MAX_WORD_LENGTH);
   assert.equal(SCHEMA.$defs.word.pattern, WORD_PATTERN.source);
+  assert.equal(SCHEMA.$defs.activeHours.maximum, MAX_ACTIVE_HOURS);
+  assert.equal(SCHEMA.$defs.longestSessionHours.maximum, MAX_SESSION_HOURS);
 });

@@ -4,7 +4,7 @@ import assert from 'node:assert/strict';
 import { execFile } from 'node:child_process';
 import { cp, mkdir, mkdtemp, readFile, rm, stat, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { dirname, join } from 'node:path';
 import { test } from 'node:test';
 import { promisify } from 'node:util';
 
@@ -37,14 +37,43 @@ async function createTempDir(context) {
   return tempDir;
 }
 
-async function writeRollout(codexHome, records) {
+async function writeRollout(codexHome, threadId, records) {
   const dayDir = join(codexHome, 'sessions', '2026', '10', '01');
   const lines = records.map((record) => JSON.stringify(record));
 
   await mkdir(dayDir, { recursive: true });
   await writeFile(
-    join(dayDir, 'rollout-2026-10-01T12-00-00-thread.jsonl'),
+    join(dayDir, `rollout-2026-10-01T12-00-00-${threadId}.jsonl`),
     `${lines.join('\n')}\n`,
+  );
+}
+
+async function writeTranscript(claudeConfigDir, sessionPath, records) {
+  const path = join(claudeConfigDir, 'projects', '-home-dev-shop', `${sessionPath}.jsonl`);
+  const lines = records.map((record) => JSON.stringify(record));
+
+  await mkdir(dirname(path), { recursive: true });
+  await writeFile(path, `${lines.join('\n')}\n`);
+}
+
+function toTurn(type, time) {
+  const timestamp = `2026-10-01T${time}:00.000Z`;
+
+  const message =
+    type === 'assistant'
+      ? {
+          id: `msg-${time}`,
+          model: 'claude-opus-4-5',
+          usage: { input_tokens: 1, output_tokens: 1 },
+        }
+      : { content: 'go on', role: 'user' };
+
+  return { isSidechain: false, message, timestamp, type };
+}
+
+function listTimesEveryTenMinutes(start, count) {
+  return Array.from({ length: count }, (_, index) =>
+    new Date(Date.parse(start) + index * 10 * 60_000).toISOString(),
   );
 }
 
@@ -199,6 +228,57 @@ test('counts no word of a paste marker, a slash command name or bash mode input'
   const { claudeCode } = await buildProfile(claudeConfigDir);
 
   assert.deepEqual(claudeCode.topWords, [{ uses: 2, word: 'page' }]);
+});
+
+test('adds the gaps under 15 minutes between the records of each Claude Code session', async (context) => {
+  const claudeConfigDir = await createTempDir(context);
+  const subagent = { ...toTurn('assistant', '09:20'), isSidechain: true };
+
+  await writeTranscript(claudeConfigDir, 'session-a', [
+    toTurn('user', '09:00'),
+    toTurn('assistant', '09:05'),
+    toTurn('user', '09:10'),
+    toTurn('user', '10:00'),
+    toTurn('assistant', '10:05'),
+  ]);
+
+  await writeTranscript(claudeConfigDir, 'session-a/subagents/agent-1', [
+    subagent,
+    { ...subagent, timestamp: '2026-10-01T09:30:00.000Z' },
+  ]);
+
+  await writeTranscript(claudeConfigDir, 'session-b', [
+    ...['12:00', '12:10', '12:20', '12:30', '12:40', '12:50'].map((time) => toTurn('user', time)),
+    ...['13:00', '13:10', '13:20', '13:30', '13:40', '13:50'].map((time) => toTurn('user', time)),
+    toTurn('assistant', '14:00'),
+    toTurn('user', '14:15'),
+  ]);
+
+  await writeTranscript(claudeConfigDir, 'session-without-reply', [
+    toTurn('user', '16:00'),
+    toTurn('user', '16:10'),
+  ]);
+
+  const { claudeCode } = await buildProfile(claudeConfigDir);
+
+  assert.equal(claudeCode.activeHours, 2.6);
+  assert.equal(claudeCode.longestSessionHours, 2);
+});
+
+test('caps the longest session at the hours of a leap year', async (context) => {
+  const claudeConfigDir = await createTempDir(context);
+  const times = listTimesEveryTenMinutes('2025-01-01T00:00:00.000Z', 8790 * 6 + 1);
+
+  await writeTranscript(
+    claudeConfigDir,
+    'session-a',
+    times.map((timestamp) => ({ ...toTurn('assistant', '00:00'), timestamp })),
+  );
+
+  const { claudeCode } = await buildProfile(claudeConfigDir);
+
+  assert.equal(claudeCode.activeHours, 8790);
+  assert.equal(claudeCode.longestSessionHours, 8784);
 });
 
 test('counts the user stops once each and marks the local day with the most', async () => {
@@ -469,7 +549,7 @@ test('counts a Codex CLI fork from the total it took from its parent', async (co
 
   own.payload.info.last_token_usage = { input_tokens: 100, output_tokens: 0, total_tokens: 100 };
 
-  await writeRollout(codexHome, [
+  await writeRollout(codexHome, 'thread', [
     { payload: forkMeta, timestamp: '2026-10-01T09:05:00Z', type: 'session_meta' },
     { payload: parentMeta, timestamp: '2026-10-01T09:05:00Z', type: 'session_meta' },
     { payload: { model: 'gpt-5.6-sol' }, timestamp: '2026-10-01T09:05:00Z', type: 'turn_context' },
@@ -498,7 +578,7 @@ test('skips the context fill of a Codex CLI thread and keeps its earlier tokens'
   fill.payload.info.total_token_usage = { input_tokens: 0, output_tokens: 0, total_tokens: 258400 };
   afterFill.payload.info.total_token_usage.total_tokens = 258450;
 
-  await writeRollout(codexHome, [
+  await writeRollout(codexHome, 'thread', [
     {
       payload: { id: 'thread', source: 'cli' },
       timestamp: '2026-10-01T09:00:00Z',
@@ -519,7 +599,7 @@ test('skips the context fill of a Codex CLI thread and keeps its earlier tokens'
 test('groups each model name of no known vendor as other', async (context) => {
   const codexHome = await createTempDir(context);
 
-  await writeRollout(codexHome, [
+  await writeRollout(codexHome, 'thread', [
     {
       payload: { id: 'thread', source: 'cli' },
       timestamp: '2026-10-01T09:00:00Z',
@@ -547,6 +627,70 @@ test('groups each model name of no known vendor as other', async (context) => {
     ],
     uses: 3,
   });
+});
+
+test('adds the active time of the Codex CLI root threads only', async (context) => {
+  const codexHome = await createTempDir(context);
+  const subagentSource = { subagent: { thread_spawn: { depth: 1, parent_thread_id: 'thread-a' } } };
+
+  await writeRollout(codexHome, 'thread-a', [
+    {
+      payload: { id: 'thread-a', source: 'cli' },
+      timestamp: '2026-10-01T09:00:00Z',
+      type: 'session_meta',
+    },
+    toTokenCount('2026-10-01T09:10:00Z', 100),
+    toTokenCount('2026-10-01T09:20:00Z', 200),
+    toTokenCount('2026-10-01T10:00:00Z', 300),
+  ]);
+
+  await writeRollout(codexHome, 'thread-b', [
+    {
+      payload: { id: 'thread-b', source: 'cli' },
+      timestamp: '2026-10-01T12:00:00Z',
+      type: 'session_meta',
+    },
+    ...listTimesEveryTenMinutes('2026-10-01T12:10:00Z', 6).map((time, index) =>
+      toTokenCount(time, (index + 1) * 100),
+    ),
+  ]);
+
+  await writeRollout(codexHome, 'thread-c', [
+    {
+      payload: { id: 'thread-c', source: subagentSource },
+      timestamp: '2026-10-01T15:00:00Z',
+      type: 'session_meta',
+    },
+    toTokenCount('2026-10-01T15:10:00Z', 100),
+  ]);
+
+  const { codex } = await buildProfile(MISSING, codexHome);
+
+  assert.equal(codex.activeHours, 1.3);
+  assert.equal(codex.longestSessionHours, 1);
+});
+
+test('counts the active time of a Codex CLI fork from the end of its copy', async (context) => {
+  const codexHome = await createTempDir(context);
+  const forkMeta = { forked_from_id: 'parent', id: 'fork', session_id: 'fork', source: 'cli' };
+
+  await writeRollout(codexHome, 'fork', [
+    { payload: forkMeta, timestamp: '2026-10-01T09:05:00Z', type: 'session_meta' },
+    toTokenCount('2026-10-01T08:00:00Z', 100),
+    toTokenCount('2026-10-01T08:10:00Z', 200),
+    toTokenCount('2026-10-01T08:20:00Z', 300),
+    {
+      payload: { thread_id: 'fork', type: 'thread_settings_applied' },
+      timestamp: '2026-10-01T09:05:00Z',
+      type: 'event_msg',
+    },
+    toTokenCount('2026-10-01T09:11:00Z', 400),
+    toTokenCount('2026-10-01T09:23:00Z', 500),
+  ]);
+
+  const { codex } = await buildProfile(MISSING, codexHome);
+
+  assert.equal(codex.activeHours, 0.3);
 });
 
 test('ranks the Codex CLI models by their responses', async () => {

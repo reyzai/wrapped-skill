@@ -24,7 +24,7 @@ node skills/wrapped/scripts/build-profile.mjs --output profile.json
 - The script prints the payload to stdout. `--output <path>` writes it to a file.
 - On a machine with no Claude Code and no Codex CLI history, the script prints an error, exits with code 1 and writes no payload.
 - The script reads each file line by line. It skips a line longer than 32 MiB.
-- The script holds one entry for each active day, at most 1000 names for each name list and one count for each word of the common word list. For a Claude Code project, it holds the paths of its transcripts. For a Claude Code session, it holds one entry for each assistant message and skill call. It walks the Codex CLI session folders one folder at a time, so it never holds the paths of the whole history.
+- The script holds one entry for each active day, at most 1000 names for each name list and one count for each word of the common word list. For a Claude Code project, it holds the paths of its transcripts. For a Claude Code session, it holds one entry for each assistant message and skill call, and one time for each record. For a Codex CLI thread, it holds one time for each record. It walks the Codex CLI session folders one folder at a time, so it never holds the paths of the whole history.
 - Skill and command names upload as the developer or the agent typed them. A name that does not match the schema pattern never uploads.
 - A model name uploads only when it starts with the prefix of a known vendor: `claude-` (Anthropic), or `gpt-`, `chatgpt-`, `codex-` or `o` and a digit, such as `o3` (OpenAI). Every other name, such as a custom deployment, counts under the one name `other`. The schema holds the same rule.
 
@@ -39,7 +39,7 @@ Each agent has its own block in the payload: `claudeCode` and `codex`. The block
 
 - Two sources feed the block. Each group of numbers carries the period of its source.
 - `history.jsonl` gives `prompts`, `activeDays`, `promptsByHour`, `commands`, `repeatedPrompts`, the `promptsWith…` counts and `topWords`. `promptHistoryPeriod` covers them.
-- The transcripts give `sessions`, `tokens`, `skills`, `stops` and `agentPhrases`. `transcriptPeriod` covers them.
+- The transcripts give `sessions`, `activeHours`, `longestSessionHours`, `tokens`, `skills`, `stops` and `agentPhrases`. `transcriptPeriod` covers them.
 - A prompt is a typed line. A slash command with text after it counts as a command and as a prompt. A bare slash command, such as `/clear`, counts as a command only. Bash mode input (`!`) counts as neither.
 - A skill use is a Skill tool call or a slash command that starts a skill. A transcript shows a typed skill as a command record followed by a meta record that starts with `Base directory for this skill`.
 - A slash command whose name the transcripts show as a skill never counts as a command.
@@ -64,7 +64,7 @@ Each agent has its own block in the payload: `claudeCode` and `codex`. The block
 The Codex numbers have the Claude Code definitions. Only the records differ.
 
 - `history.jsonl` gives `prompts`, `activeDays` and `promptsByHour`. `promptHistoryPeriod` covers them. Each record holds `text` and `ts`, in seconds. The rules for a prompt are the Claude Code rules.
-- The session files, `sessions/YYYY/MM/DD/rollout-*.jsonl`, give `sessions`, `tokens` and `models`. `transcriptPeriod` covers them.
+- The session files, `sessions/YYYY/MM/DD/rollout-*.jsonl`, give `sessions`, `activeHours`, `longestSessionHours`, `tokens` and `models`. `transcriptPeriod` covers them.
 - A session is a root thread with at least one model response of its own. A subagent thread, such as a spawned agent or a guardian review, has its own file. So has an internal thread, such as a memory consolidation. Its first `session_meta` record names a `subagent` or an `internal` source. Its tokens and models count, but it is no session of its own.
 - Sessions from the terminal, from the IDE extension and from `codex exec` all count. They share the `sessions/` folder.
 - A model response is a `token_count` record whose running total of the thread grew. Codex CLI sometimes writes the same total twice. The model of a response is the `model` of the last `turn_context` record before it.
@@ -77,7 +77,7 @@ The Codex numbers have the Claude Code definitions. Only the records differ.
 
 `schema/profile.schema.json` defines the payload. Its `$id` and the `schemaVersion` field hold the same version.
 
-- Each new field needs a new version in the `$id`, such as `1.1.0`. The quotes and the counts of stops, phrases and words came in `1.3.0`. The top words came in `1.4.0`.
+- Each new field needs a new version in the `$id`, such as `1.1.0`. The quotes and the counts of stops, phrases and words came in `1.3.0`. The top words and the active hours came in `1.4.0`.
 - A new field in a minor version is optional, so an older payload stays valid.
 - Until launch, our own site is the only reader. So a field that becomes optional, such as `claudeCode` in `1.2.0`, is a minor version. After launch, it needs a new major version.
 - In the new schema, the `schemaVersion` `const` becomes an `enum` of every accepted version.
@@ -98,7 +98,7 @@ On the same machine, the Codex CLI history held 91 MB of session files and went 
 - Sessions, tokens and skills from before the cleanup period. Claude Code deleted those transcripts.
 - Tokens of a prompt whose transcript is gone. `history.jsonl` holds no token counts.
 - The time zone of each prompt. The records hold UTC times only. The script puts each prompt in the current time zone of the machine.
-- Time spent. The records hold timestamps, not active time.
+- Exact time spent. The records hold timestamps, not active time. "Active hours" below gives the estimate.
 - Use on another machine, or in the Claude apps outside Claude Code.
 
 #### Codex CLI
@@ -167,6 +167,28 @@ The schema refuses a quote over 80 code points. It also refuses a control or for
 | A secret split over two prompts passes. | Each quote is one prompt of one line. |
 | The scrub drops many harmless prompts, such as `make the tests pass`, and masks words such as `and/or`. | None needed. The scrub prefers to drop. |
 | The swear word list and most password words are English only. | None for the count. The agent skips private quotes. |
+
+## Active hours
+
+Each agent block holds `activeHours` and `longestSessionHours`. Both come from the times of the transcript records.
+
+1. Sort the times of the records of one session.
+2. Add each gap between two times that is less than 15 minutes. Skip a longer gap as idle time. WakaTime uses the same default timeout.
+3. `activeHours` adds the active time of every session. `longestSessionHours` is the largest active time of one session.
+4. Round each number to one decimal of an hour, once, from the total in milliseconds.
+
+- A Claude Code session is a session with at least one assistant message. Its records include the records of its subagents, so a subagent at work keeps the session active.
+- A Codex CLI session is a root thread with at least one model response. A fork counts its records from the end of its copy of the parent, as its tokens do.
+- Sessions that run at the same time each count. So `activeHours` can pass the wall-clock hours.
+- The script caps `activeHours` at 1 000 000 and `longestSessionHours` at 8784, the hours of a leap year. The schema holds the same caps.
+
+### Gaps of the active hours
+
+| Gap | Mitigation |
+| --- | --- |
+| A Codex CLI subagent thread does not count, although its `session_meta` names its parent thread. While a subagent works for 15 minutes or more, the parent thread can write no record, so that time is idle. | None yet. The script can add the times of each subagent thread to its parent thread. |
+| Reading or thinking for 15 minutes or more with no record counts as idle. | None needed. The number is an estimate, as the WakaTime number is. |
+| A session with no assistant message, or a Codex CLI thread with no model response, does not count. | None needed. It is no session. |
 
 ## Top words
 

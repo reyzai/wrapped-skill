@@ -5,7 +5,9 @@ import { readFile } from 'node:fs/promises';
 import { test } from 'node:test';
 
 import {
+  MAX_ACTIVE_HOURS,
   MAX_OWNER_NAME_LENGTH,
+  MAX_SESSION_HOURS,
   MAX_TOP_NAMES,
   MODEL_VENDOR_PATTERN,
   NAME_PATTERN,
@@ -14,6 +16,11 @@ import {
 } from '../skills/wrapped/scripts/build-profile.mjs';
 import { MAX_PICKED_QUOTES } from '../skills/wrapped/scripts/quotes.mjs';
 import { MAX_QUOTE_LENGTH, QUOTE_PATTERN } from '../skills/wrapped/scripts/scrub-quote.mjs';
+import {
+  MAX_TOP_WORDS,
+  MAX_WORD_LENGTH,
+  WORD_PATTERN,
+} from '../skills/wrapped/scripts/top-words.mjs';
 
 const SCHEMA = JSON.parse(
   await readFile(new URL('../schema/profile.schema.json', import.meta.url)),
@@ -31,6 +38,8 @@ const PROFILE = {
     prompts: 4,
     promptsByHour: [1, 0, 0, 0, 0, 0, 0, 0, 0, 2, 0, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0],
     sessions: 2,
+    activeHours: 3.5,
+    longestSessionHours: 2.4,
     skills: { distinctNames: 1, top: [{ name: 'anthropic-skills:docx', uses: 3 }], uses: 3 },
     tokens: { cacheCreationInput: 450, cacheReadInput: 6900, input: 118, output: 300 },
     transcriptPeriod: { end: '2026-10-02', start: '2026-10-01' },
@@ -38,6 +47,10 @@ const PROFILE = {
     promptsWithPlease: 1,
     promptsWithThanks: 0,
     promptsWithSwearWord: 1,
+    topWords: [
+      { uses: 5, word: 'fix' },
+      { uses: 2, word: 'tests' },
+    ],
     stops: { interrupts: 2, rejections: 1, worstDay: { day: '2026-10-02', stops: 3 } },
     agentPhrases: { absolutelyRight: 1, apologies: 2 },
     quotes: {
@@ -52,11 +65,13 @@ const PROFILE = {
     prompts: 3,
     promptsByHour: [1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0],
     sessions: 2,
+    activeHours: 1.2,
+    longestSessionHours: 0.7,
     tokens: { cacheCreationInput: 0, cacheReadInput: 2100, input: 1500, output: 180 },
     transcriptPeriod: { end: '2026-10-03', start: '2026-10-01' },
   },
   ownerName: 'Ada Lovelace',
-  schemaVersion: '1.3.0',
+  schemaVersion: '1.4.0',
 };
 
 const FIELDS_ADDED_IN_1_3_0 = [
@@ -69,8 +84,18 @@ const FIELDS_ADDED_IN_1_3_0 = [
   'quotes',
 ];
 
+const FIELDS_ADDED_IN_1_4_0 = ['topWords', 'activeHours', 'longestSessionHours'];
+
+function withoutFields(block, fields) {
+  return Object.fromEntries(Object.entries(block).filter(([field]) => !fields.includes(field)));
+}
+
 function withQuotes(quotes) {
   return { ...PROFILE, claudeCode: { ...PROFILE.claudeCode, quotes } };
+}
+
+function withTopWords(topWords) {
+  return { ...PROFILE, claudeCode: { ...PROFILE.claudeCode, topWords } };
 }
 
 function withSkillName(name) {
@@ -83,13 +108,59 @@ test('accepts a complete profile', () => {
   assert.ok(validate(PROFILE), JSON.stringify(validate.errors));
 });
 
-test('accepts a 1.2.0 profile with no counts and no quotes of 1.3.0', () => {
-  const claudeCode = Object.fromEntries(
-    Object.entries(PROFILE.claudeCode).filter(([field]) => !FIELDS_ADDED_IN_1_3_0.includes(field)),
-  );
+test('accepts a 1.3.0 profile with no top words and no active hours', () => {
+  const claudeCode = withoutFields(PROFILE.claudeCode, FIELDS_ADDED_IN_1_4_0);
+  const codex = withoutFields(PROFILE.codex, FIELDS_ADDED_IN_1_4_0);
 
   assert.ok(
-    validate({ ...PROFILE, claudeCode, schemaVersion: '1.2.0' }),
+    validate({ ...PROFILE, claudeCode, codex, schemaVersion: '1.3.0' }),
+    JSON.stringify(validate.errors),
+  );
+});
+
+test('refuses active hours below zero or over the cap', () => {
+  const values = [
+    ['activeHours', -0.1],
+    ['activeHours', MAX_ACTIVE_HOURS + 0.1],
+    ['longestSessionHours', -0.1],
+    ['longestSessionHours', MAX_SESSION_HOURS + 0.1],
+  ];
+
+  for (const [field, hours] of values) {
+    const codex = { ...PROFILE.codex, [field]: hours };
+
+    assert.equal(validate({ ...PROFILE, codex }), false, `${field}: ${hours}`);
+  }
+});
+
+test('refuses top words in the Codex CLI block', () => {
+  const codex = { ...PROFILE.codex, topWords: PROFILE.claudeCode.topWords };
+
+  assert.equal(validate({ ...PROFILE, codex }), false);
+});
+
+test('refuses more top words than the cap', () => {
+  const topWords = Array.from({ length: MAX_TOP_WORDS + 1 }, () => ({ uses: 1, word: 'fix' }));
+
+  assert.equal(validate(withTopWords(topWords)), false);
+});
+
+test('refuses a top word over the length cap, with a capital, a digit or a space', () => {
+  for (const word of ['a'.repeat(MAX_WORD_LENGTH + 1), 'Fix', 'fix2', 'fix it', '']) {
+    assert.equal(validate(withTopWords([{ uses: 1, word }])), false, word);
+  }
+});
+
+test('accepts a 1.2.0 profile with no counts and no quotes of 1.3.0', () => {
+  const claudeCode = withoutFields(PROFILE.claudeCode, [
+    ...FIELDS_ADDED_IN_1_3_0,
+    ...FIELDS_ADDED_IN_1_4_0,
+  ]);
+
+  const codex = withoutFields(PROFILE.codex, FIELDS_ADDED_IN_1_4_0);
+
+  assert.ok(
+    validate({ ...PROFILE, claudeCode, codex, schemaVersion: '1.2.0' }),
     JSON.stringify(validate.errors),
   );
 });
@@ -148,11 +219,11 @@ test('counts the quote length in code points', () => {
 test('accepts a 1.0.0 profile with no owner name', () => {
   const { activeDays: _activeDays, codex: _codex, ownerName: _ownerName, ...profile } = PROFILE;
 
-  const claudeCode = Object.fromEntries(
-    Object.entries(PROFILE.claudeCode).filter(
-      ([field]) => field !== 'models' && !FIELDS_ADDED_IN_1_3_0.includes(field),
-    ),
-  );
+  const claudeCode = withoutFields(PROFILE.claudeCode, [
+    'models',
+    ...FIELDS_ADDED_IN_1_3_0,
+    ...FIELDS_ADDED_IN_1_4_0,
+  ]);
 
   assert.ok(
     validate({ ...profile, claudeCode, schemaVersion: '1.0.0' }),
@@ -235,4 +306,9 @@ test('agrees with the script on the version, the name pattern and the caps', () 
   );
   assert.equal(SCHEMA.$defs.quotes.properties.repeated.maxItems, MAX_PICKED_QUOTES);
   assert.equal(SCHEMA.$defs.quotes.properties.frustrated.maxItems, MAX_PICKED_QUOTES);
+  assert.equal(SCHEMA.$defs.topWords.maxItems, MAX_TOP_WORDS);
+  assert.equal(SCHEMA.$defs.word.maxLength, MAX_WORD_LENGTH);
+  assert.equal(SCHEMA.$defs.word.pattern, WORD_PATTERN.source);
+  assert.equal(SCHEMA.$defs.activeHours.maximum, MAX_ACTIVE_HOURS);
+  assert.equal(SCHEMA.$defs.longestSessionHours.maximum, MAX_SESSION_HOURS);
 });

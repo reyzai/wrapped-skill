@@ -13,9 +13,10 @@ import {
   SWEAR_WORD_PATTERN,
 } from './quotes.mjs';
 import { isControlCharacter } from './scrub-quote.mjs';
+import { readCountableWords, WordCounter } from './top-words.mjs';
 
 // The `$id` of `schema/profile.schema.json` holds the same version.
-export const SCHEMA_VERSION = '1.3.0';
+export const SCHEMA_VERSION = '1.4.0';
 
 // The schema holds the same cap.
 export const MAX_OWNER_NAME_LENGTH = 100;
@@ -42,6 +43,16 @@ const MAX_DISTINCT_NAMES = 1000;
 
 const HOURS_PER_DAY = 24;
 const MS_PER_SECOND = 1000;
+
+// Two records of a session less than 15 minutes apart mark active time between them. WakaTime
+// counts its heartbeats with the same default timeout.
+const IDLE_TIMEOUT_MS = 15 * 60 * MS_PER_SECOND;
+const MS_PER_HOUR = 60 * 60 * MS_PER_SECOND;
+
+// The schema holds the same caps. Sessions that run at the same time each count, so the active
+// hours of an agent can pass the wall-clock hours. A session can last no longer than a leap year.
+export const MAX_ACTIVE_HOURS = 1_000_000;
+export const MAX_SESSION_HOURS = 8784;
 const TRANSCRIPT_EXTENSION = '.jsonl';
 
 // The set keeps one hash for each distinct prompt. It ignores a new prompt past this bound.
@@ -242,6 +253,7 @@ async function listEntries(directory) {
 async function readClaudePromptHistory(claudeConfigDir, skills) {
   const commands = new NameCounter();
   const promptTally = new PromptTally();
+  const words = new WordCounter(await readCountableWords());
 
   for await (const line of readLines(join(claudeConfigDir, 'history.jsonl'))) {
     const entry = parseRecord(line);
@@ -257,9 +269,13 @@ async function readClaudePromptHistory(claudeConfigDir, skills) {
     }
 
     promptTally.add(entry.display, entry.timestamp);
+
+    if (isPrompt(entry.display)) {
+      words.count(entry.display);
+    }
   }
 
-  return { commands, promptTally };
+  return { commands, promptTally, words };
 }
 
 // Codex CLI keeps no slash command in its history, and it writes `ts` in seconds.
@@ -308,6 +324,59 @@ function subtractTokens(total, usage) {
   };
 }
 
+// Each transcript file is in time order, so the activity keeps runs, not times. A run is a span of
+// records with gaps of less than 15 minutes. A new run starts after an idle gap and at a time out of
+// order, such as the first record of a subagent file. Thus a session holds one run for each idle
+// gap and each file, never one entry for each record.
+class SessionActivity {
+  #closedRuns = [];
+  #openRun;
+
+  include(time) {
+    if (!Number.isFinite(time)) {
+      return;
+    }
+
+    const run = this.#openRun;
+    const continuesRun = run !== undefined && time >= run.end && time - run.end < IDLE_TIMEOUT_MS;
+
+    if (continuesRun) {
+      run.end = time;
+
+      return;
+    }
+
+    if (run !== undefined) {
+      this.#closedRuns.push(run);
+    }
+
+    this.#openRun = { end: time, start: time };
+  }
+
+  // Joins the runs that overlap or lie less than 15 minutes apart. The sum of the joined spans then
+  // equals the sum of the short gaps between all the times in order.
+  countActiveMs() {
+    const runs = [...this.#closedRuns, this.#openRun]
+      .filter((run) => run !== undefined)
+      .toSorted((left, right) => left.start - right.start);
+
+    let activeMs = 0;
+    let joined;
+
+    for (const run of runs) {
+      if (joined !== undefined && run.start - joined.end < IDLE_TIMEOUT_MS) {
+        joined.end = Math.max(joined.end, run.end);
+        continue;
+      }
+
+      activeMs += joined === undefined ? 0 : joined.end - joined.start;
+      joined = { ...run };
+    }
+
+    return activeMs + (joined === undefined ? 0 : joined.end - joined.start);
+  }
+}
+
 // Each agent adds up its transcripts by the same rules. A transcript is one Claude Code session or
 // one Codex CLI thread.
 class TranscriptTally {
@@ -315,21 +384,36 @@ class TranscriptTally {
   #range = new TimeRange();
   #sessions = 0;
   #tokens = ZERO_TOKENS;
+  #activeMs = 0;
+  #longestSessionMs = 0;
 
   add(transcript) {
     this.#sessions += Number(transcript.isSession);
     this.#tokens = addTokens(this.#tokens, transcript.tokens);
     this.#models.merge(transcript.models);
     this.#range.merge(transcript.range);
+
+    if (transcript.isSession) {
+      this.#activeMs += transcript.activeMs;
+      this.#longestSessionMs = Math.max(this.#longestSessionMs, transcript.activeMs);
+    }
   }
 
   toBlockFields() {
     return {
       transcriptPeriod: this.#range.toPeriod(),
       sessions: this.#sessions,
+      activeHours: this.#toHours(this.#activeMs, MAX_ACTIVE_HOURS),
+      longestSessionHours: this.#toHours(this.#longestSessionMs, MAX_SESSION_HOURS),
       tokens: this.#tokens,
       models: this.#models.rank(),
     };
+  }
+
+  #toHours(ms, maxHours) {
+    const hoursToOneDecimal = Number((ms / MS_PER_HOUR).toFixed(1));
+
+    return Math.min(hoursToOneDecimal, maxHours);
   }
 }
 
@@ -504,6 +588,7 @@ async function readSession(transcripts) {
   const models = new NameCounter();
   const skills = new NameCounter();
   const range = new TimeRange();
+  const activity = new SessionActivity();
   const stops = new StopCounter();
   const agentPhrases = new AgentPhraseCounter();
 
@@ -512,8 +597,10 @@ async function readSession(transcripts) {
 
     for await (const line of readLines(transcript)) {
       const record = parseRecord(line);
+      const time = Date.parse(record?.timestamp);
 
-      range.include(Date.parse(record?.timestamp));
+      range.include(time);
+      activity.include(time);
 
       // A typed skill writes its command record and then its text record. The text record of a
       // Skill tool call comes after the tool result instead.
@@ -556,6 +643,7 @@ async function readSession(transcripts) {
   }
 
   return {
+    activeMs: activity.countActiveMs(),
     agentPhrases,
     isSession: usageByMessage.size > 0,
     models,
@@ -630,6 +718,7 @@ async function readClaudeCode(claudeConfigDir) {
       ...promptHistory.promptTally.toBlockFields(),
       commands: promptHistory.commands.rank(),
       ...promptHistory.promptTally.toWordFields(),
+      topWords: promptHistory.words.rank(),
       ...transcripts.transcriptTally.toBlockFields(),
       skills: transcripts.skills.rank(),
       stops: transcripts.stops.toStops(),
@@ -724,6 +813,7 @@ async function readRollout(rollout) {
   const fileTokens = new ThreadTokens();
   const forkTokens = new ThreadTokens();
   const range = new TimeRange();
+  let activity = new SessionActivity();
   let threadMeta;
   let hasForkEnd = false;
   let model;
@@ -731,18 +821,27 @@ async function readRollout(rollout) {
   for await (const line of readLines(rollout)) {
     const record = parseRecord(line);
     const payload = record?.payload;
+    const time = Date.parse(record?.timestamp);
 
-    range.include(Date.parse(record?.timestamp));
+    range.include(time);
 
     // A fork also holds the `session_meta` of its parent, after its own.
     if (record?.type === 'session_meta' && threadMeta === undefined) {
       threadMeta = payload;
     }
 
-    hasForkEnd ||=
+    const endsFork =
       threadMeta?.forked_from_id !== undefined &&
       payload?.type === 'thread_settings_applied' &&
       payload.thread_id === threadMeta.id;
+
+    // The active time of a fork starts at the end of its copy.
+    if (endsFork && !hasForkEnd) {
+      activity = new SessionActivity();
+    }
+
+    hasForkEnd ||= endsFork;
+    activity.include(time);
 
     if (record?.type === 'turn_context') {
       model = payload?.model;
@@ -765,6 +864,7 @@ async function readRollout(rollout) {
     threadMeta?.source?.subagent === undefined && threadMeta?.source?.internal === undefined;
 
   return {
+    activeMs: activity.countActiveMs(),
     isSession: isRootThread && threadTokens.hasResponse,
     models: threadTokens.models,
     range,

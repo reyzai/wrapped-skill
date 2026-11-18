@@ -4,7 +4,7 @@ import assert from 'node:assert/strict';
 import { execFile } from 'node:child_process';
 import { cp, mkdir, mkdtemp, readFile, rm, stat, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { dirname, join } from 'node:path';
 import { test } from 'node:test';
 import { promisify } from 'node:util';
 
@@ -37,14 +37,43 @@ async function createTempDir(context) {
   return tempDir;
 }
 
-async function writeRollout(codexHome, records) {
+async function writeRollout(codexHome, threadId, records) {
   const dayDir = join(codexHome, 'sessions', '2026', '10', '01');
   const lines = records.map((record) => JSON.stringify(record));
 
   await mkdir(dayDir, { recursive: true });
   await writeFile(
-    join(dayDir, 'rollout-2026-10-01T12-00-00-thread.jsonl'),
+    join(dayDir, `rollout-2026-10-01T12-00-00-${threadId}.jsonl`),
     `${lines.join('\n')}\n`,
+  );
+}
+
+async function writeTranscript(claudeConfigDir, sessionPath, records) {
+  const path = join(claudeConfigDir, 'projects', '-home-dev-shop', `${sessionPath}.jsonl`);
+  const lines = records.map((record) => JSON.stringify(record));
+
+  await mkdir(dirname(path), { recursive: true });
+  await writeFile(path, `${lines.join('\n')}\n`);
+}
+
+function toTranscriptRecord(type, time) {
+  const timestamp = `2026-10-01T${time}:00.000Z`;
+
+  const message =
+    type === 'assistant'
+      ? {
+          id: `msg-${time}`,
+          model: 'claude-opus-4-5',
+          usage: { input_tokens: 1, output_tokens: 1 },
+        }
+      : { content: 'go on', role: 'user' };
+
+  return { isSidechain: false, message, timestamp, type };
+}
+
+function listTimesEveryTenMinutes(start, count) {
+  return Array.from({ length: count }, (_, index) =>
+    new Date(Date.parse(start) + index * 10 * 60_000).toISOString(),
   );
 }
 
@@ -110,6 +139,181 @@ test('counts repeated prompts and prompts that say please, thanks or a swear wor
   assert.equal(claudeCode.promptsWithPlease, 1);
   assert.equal(claudeCode.promptsWithThanks, 2);
   assert.equal(claudeCode.promptsWithSwearWord, 2);
+});
+
+test('ranks the words the developer typed most often, with a tie in word order', async () => {
+  const { claudeCode } = await buildProfile(`${FIXTURES}words`);
+
+  assert.deepEqual(claudeCode.topWords, [
+    { uses: 3, word: 'button' },
+    { uses: 3, word: 'fix' },
+    { uses: 3, word: 'tests' },
+    { uses: 2, word: 'failing' },
+    { uses: 2, word: 'page' },
+    { uses: 1, word: 'please' },
+    { uses: 1, word: 'rename' },
+    { uses: 1, word: 'still' },
+    { uses: 1, word: 'store' },
+  ]);
+});
+
+test('ranks at most ten words', async (context) => {
+  const claudeConfigDir = await createTempDir(context);
+
+  await writePromptHistory(claudeConfigDir, [
+    'one two three four five six seven eight nine ten eleven',
+    'eleven',
+  ]);
+
+  const { claudeCode } = await buildProfile(claudeConfigDir);
+
+  assert.equal(claudeCode.topWords.length, 10);
+  assert.deepEqual(claudeCode.topWords[0], { uses: 2, word: 'eleven' });
+  assert.equal(claudeCode.topWords.at(-1).word, 'three');
+});
+
+test('counts no stop word and no word outside the common word list', async (context) => {
+  const claudeConfigDir = await createTempDir(context);
+
+  await writePromptHistory(claudeConfigDir, ['ask Zorblax about the button', 'the the the']);
+
+  const { claudeCode } = await buildProfile(claudeConfigDir);
+
+  assert.deepEqual(claudeCode.topWords, [
+    { uses: 1, word: 'ask' },
+    { uses: 1, word: 'button' },
+  ]);
+});
+
+test('counts no common word that the quote scrub drops', async (context) => {
+  const claudeConfigDir = await createTempDir(context);
+
+  await writePromptHistory(claudeConfigDir, ['store the secret token', 'pass the pin']);
+
+  const { claudeCode } = await buildProfile(claudeConfigDir);
+
+  assert.deepEqual(claudeCode.topWords, [{ uses: 1, word: 'store' }]);
+});
+
+test('counts no word over the length cap', async (context) => {
+  const claudeConfigDir = await createTempDir(context);
+
+  await writePromptHistory(claudeConfigDir, ['responsibilities and representations']);
+
+  const { claudeCode } = await buildProfile(claudeConfigDir);
+
+  assert.deepEqual(claudeCode.topWords, [{ uses: 1, word: 'representations' }]);
+});
+
+test('counts a word in any case and with punctuation around it', async (context) => {
+  const claudeConfigDir = await createTempDir(context);
+
+  await writePromptHistory(claudeConfigDir, ['Page, PAGE! (page) "page"...']);
+
+  const { claudeCode } = await buildProfile(claudeConfigDir);
+
+  assert.deepEqual(claudeCode.topWords, [{ uses: 4, word: 'page' }]);
+});
+
+test('counts no word with a slash, a backslash or an @ after it', async (context) => {
+  const claudeConfigDir = await createTempDir(context);
+
+  await writePromptHistory(claudeConfigDir, ['open test/ and bill@ and page\\']);
+
+  const { claudeCode } = await buildProfile(claudeConfigDir);
+
+  assert.deepEqual(claudeCode.topWords, [{ uses: 1, word: 'open' }]);
+});
+
+test('counts no word of a paste marker, a slash command name or bash mode input', async (context) => {
+  const claudeConfigDir = await createTempDir(context);
+
+  await writePromptHistory(claudeConfigDir, [
+    '[Pasted text #1 +10 lines] [Image #2] page',
+    '/review page',
+    '/clear',
+    '!git status',
+  ]);
+
+  const { claudeCode } = await buildProfile(claudeConfigDir);
+
+  assert.deepEqual(claudeCode.topWords, [{ uses: 2, word: 'page' }]);
+});
+
+test('adds the gaps under 15 minutes between the records of each Claude Code session', async (context) => {
+  const claudeConfigDir = await createTempDir(context);
+  const subagent = { ...toTranscriptRecord('assistant', '09:20'), isSidechain: true };
+
+  await writeTranscript(claudeConfigDir, 'session-a', [
+    toTranscriptRecord('user', '09:00'),
+    toTranscriptRecord('assistant', '09:05'),
+    toTranscriptRecord('user', '09:10'),
+    toTranscriptRecord('user', '10:00'),
+    toTranscriptRecord('assistant', '10:05'),
+  ]);
+
+  await writeTranscript(claudeConfigDir, 'session-a/subagents/agent-1', [
+    subagent,
+    { ...subagent, timestamp: '2026-10-01T09:30:00.000Z' },
+  ]);
+
+  await writeTranscript(claudeConfigDir, 'session-b', [
+    ...['12:00', '12:10', '12:20', '12:30', '12:40', '12:50'].map((time) =>
+      toTranscriptRecord('user', time),
+    ),
+    ...['13:00', '13:10', '13:20', '13:30', '13:40', '13:50'].map((time) =>
+      toTranscriptRecord('user', time),
+    ),
+    toTranscriptRecord('assistant', '14:00'),
+    toTranscriptRecord('user', '14:15'),
+  ]);
+
+  await writeTranscript(claudeConfigDir, 'session-without-reply', [
+    toTranscriptRecord('user', '16:00'),
+    toTranscriptRecord('user', '16:10'),
+  ]);
+
+  const { claudeCode } = await buildProfile(claudeConfigDir);
+
+  assert.equal(claudeCode.activeHours, 2.6);
+  assert.equal(claudeCode.longestSessionHours, 2);
+});
+
+test('counts the time once when a subagent works beside the main thread', async (context) => {
+  const claudeConfigDir = await createTempDir(context);
+  const subagent = { ...toTranscriptRecord('assistant', '09:10'), isSidechain: true };
+
+  await writeTranscript(claudeConfigDir, 'session-a', [
+    ...['09:00', '09:05', '09:10', '09:15', '09:20', '09:25'].map((time) =>
+      toTranscriptRecord('user', time),
+    ),
+    toTranscriptRecord('assistant', '09:30'),
+  ]);
+
+  await writeTranscript(claudeConfigDir, 'session-a/subagents/agent-1', [
+    subagent,
+    { ...subagent, timestamp: '2026-10-01T09:20:00.000Z' },
+  ]);
+
+  const { claudeCode } = await buildProfile(claudeConfigDir);
+
+  assert.equal(claudeCode.activeHours, 0.5);
+});
+
+test('caps the longest session at the hours of a leap year', async (context) => {
+  const claudeConfigDir = await createTempDir(context);
+  const times = listTimesEveryTenMinutes('2025-01-01T00:00:00.000Z', 8790 * 6 + 1);
+
+  await writeTranscript(
+    claudeConfigDir,
+    'session-a',
+    times.map((timestamp) => ({ ...toTranscriptRecord('assistant', '00:00'), timestamp })),
+  );
+
+  const { claudeCode } = await buildProfile(claudeConfigDir);
+
+  assert.equal(claudeCode.activeHours, 8790);
+  assert.equal(claudeCode.longestSessionHours, 8784);
 });
 
 test('counts the user stops once each and marks the local day with the most', async () => {
@@ -316,6 +520,7 @@ test('answers profiles that the schema accepts', async () => {
     [MISSING, `${FIXTURES}codex`],
     [`${FIXTURES}history`, `${FIXTURES}codex`],
     [`${FIXTURES}stops`, MISSING],
+    [`${FIXTURES}words`, MISSING],
   ];
 
   for (const [claudeConfigDir, codexHome] of machines) {
@@ -379,7 +584,7 @@ test('counts a Codex CLI fork from the total it took from its parent', async (co
 
   own.payload.info.last_token_usage = { input_tokens: 100, output_tokens: 0, total_tokens: 100 };
 
-  await writeRollout(codexHome, [
+  await writeRollout(codexHome, 'thread', [
     { payload: forkMeta, timestamp: '2026-10-01T09:05:00Z', type: 'session_meta' },
     { payload: parentMeta, timestamp: '2026-10-01T09:05:00Z', type: 'session_meta' },
     { payload: { model: 'gpt-5.6-sol' }, timestamp: '2026-10-01T09:05:00Z', type: 'turn_context' },
@@ -408,7 +613,7 @@ test('skips the context fill of a Codex CLI thread and keeps its earlier tokens'
   fill.payload.info.total_token_usage = { input_tokens: 0, output_tokens: 0, total_tokens: 258400 };
   afterFill.payload.info.total_token_usage.total_tokens = 258450;
 
-  await writeRollout(codexHome, [
+  await writeRollout(codexHome, 'thread', [
     {
       payload: { id: 'thread', source: 'cli' },
       timestamp: '2026-10-01T09:00:00Z',
@@ -429,7 +634,7 @@ test('skips the context fill of a Codex CLI thread and keeps its earlier tokens'
 test('groups each model name of no known vendor as other', async (context) => {
   const codexHome = await createTempDir(context);
 
-  await writeRollout(codexHome, [
+  await writeRollout(codexHome, 'thread', [
     {
       payload: { id: 'thread', source: 'cli' },
       timestamp: '2026-10-01T09:00:00Z',
@@ -459,6 +664,70 @@ test('groups each model name of no known vendor as other', async (context) => {
   });
 });
 
+test('adds the active time of the Codex CLI root threads only', async (context) => {
+  const codexHome = await createTempDir(context);
+  const subagentSource = { subagent: { thread_spawn: { depth: 1, parent_thread_id: 'thread-a' } } };
+
+  await writeRollout(codexHome, 'thread-a', [
+    {
+      payload: { id: 'thread-a', source: 'cli' },
+      timestamp: '2026-10-01T09:00:00Z',
+      type: 'session_meta',
+    },
+    toTokenCount('2026-10-01T09:10:00Z', 100),
+    toTokenCount('2026-10-01T09:20:00Z', 200),
+    toTokenCount('2026-10-01T10:00:00Z', 300),
+  ]);
+
+  await writeRollout(codexHome, 'thread-b', [
+    {
+      payload: { id: 'thread-b', source: 'cli' },
+      timestamp: '2026-10-01T12:00:00Z',
+      type: 'session_meta',
+    },
+    ...listTimesEveryTenMinutes('2026-10-01T12:10:00Z', 6).map((time, index) =>
+      toTokenCount(time, (index + 1) * 100),
+    ),
+  ]);
+
+  await writeRollout(codexHome, 'thread-c', [
+    {
+      payload: { id: 'thread-c', source: subagentSource },
+      timestamp: '2026-10-01T15:00:00Z',
+      type: 'session_meta',
+    },
+    toTokenCount('2026-10-01T15:10:00Z', 100),
+  ]);
+
+  const { codex } = await buildProfile(MISSING, codexHome);
+
+  assert.equal(codex.activeHours, 1.3);
+  assert.equal(codex.longestSessionHours, 1);
+});
+
+test('counts the active time of a Codex CLI fork from the end of its copy', async (context) => {
+  const codexHome = await createTempDir(context);
+  const forkMeta = { forked_from_id: 'parent', id: 'fork', session_id: 'fork', source: 'cli' };
+
+  await writeRollout(codexHome, 'fork', [
+    { payload: forkMeta, timestamp: '2026-10-01T09:05:00Z', type: 'session_meta' },
+    toTokenCount('2026-10-01T08:00:00Z', 100),
+    toTokenCount('2026-10-01T08:10:00Z', 200),
+    toTokenCount('2026-10-01T08:20:00Z', 300),
+    {
+      payload: { thread_id: 'fork', type: 'thread_settings_applied' },
+      timestamp: '2026-10-01T09:05:00Z',
+      type: 'event_msg',
+    },
+    toTokenCount('2026-10-01T09:11:00Z', 400),
+    toTokenCount('2026-10-01T09:23:00Z', 500),
+  ]);
+
+  const { codex } = await buildProfile(MISSING, codexHome);
+
+  assert.equal(codex.activeHours, 0.3);
+});
+
 test('ranks the Codex CLI models by their responses', async () => {
   const { codex } = await buildProfile(MISSING, `${FIXTURES}codex`);
 
@@ -480,10 +749,18 @@ test('sends no command or skill ranking for Codex CLI, whose history holds none'
   assert.equal(Object.hasOwn(codex, 'skills'), false);
 });
 
-test('sends no word counts, stops, agent phrases or quotes for Codex CLI', async () => {
+test('sends no word counts, top words, stops, agent phrases or quotes for Codex CLI', async () => {
   const { codex } = await buildProfile(MISSING, `${FIXTURES}codex`);
+  const fields = [
+    'repeatedPrompts',
+    'promptsWithPlease',
+    'topWords',
+    'stops',
+    'agentPhrases',
+    'quotes',
+  ];
 
-  for (const field of ['repeatedPrompts', 'promptsWithPlease', 'stops', 'agentPhrases', 'quotes']) {
+  for (const field of fields) {
     assert.equal(Object.hasOwn(codex, field), false, field);
   }
 });

@@ -47,7 +47,7 @@ const MS_PER_SECOND = 1000;
 // Two records of a session less than 15 minutes apart mark active time between them. WakaTime
 // counts its heartbeats with the same default timeout.
 const IDLE_TIMEOUT_MS = 15 * 60 * MS_PER_SECOND;
-const MS_PER_TENTH_OF_AN_HOUR = 6 * 60 * MS_PER_SECOND;
+const MS_PER_HOUR = 60 * 60 * MS_PER_SECOND;
 
 // The schema holds the same caps. Sessions that run at the same time each count, so the active
 // hours of an agent can pass the wall-clock hours. A session can last no longer than a leap year.
@@ -324,30 +324,57 @@ function subtractTokens(total, usage) {
   };
 }
 
-// Holds one time for each record of one session, so it never grows with the whole history. The
-// records of a subagent run beside the records of the main thread, so the times need a sort.
+// Each transcript file is in time order, so the activity keeps runs, not times. A run is a span of
+// records with gaps of less than 15 minutes. A new run starts after an idle gap and at a time out of
+// order, such as the first record of a subagent file. Thus a session holds one run for each idle
+// gap and each file, never one entry for each record.
 class SessionActivity {
-  #times = [];
+  #closedRuns = [];
+  #openRun;
 
   include(time) {
-    if (Number.isFinite(time)) {
-      this.#times.push(time);
+    if (!Number.isFinite(time)) {
+      return;
     }
+
+    const run = this.#openRun;
+    const continuesRun = run !== undefined && time >= run.end && time - run.end < IDLE_TIMEOUT_MS;
+
+    if (continuesRun) {
+      run.end = time;
+
+      return;
+    }
+
+    if (run !== undefined) {
+      this.#closedRuns.push(run);
+    }
+
+    this.#openRun = { end: time, start: time };
   }
 
+  // Joins the runs that overlap or lie less than 15 minutes apart. The sum of the joined spans then
+  // equals the sum of the short gaps between all the times in order.
   countActiveMs() {
-    const times = this.#times.toSorted((left, right) => left - right);
+    const runs = [...this.#closedRuns, this.#openRun]
+      .filter((run) => run !== undefined)
+      .toSorted((left, right) => left.start - right.start);
 
-    return times.slice(1).reduce((activeMs, time, index) => {
-      const gap = time - times[index];
+    let activeMs = 0;
+    let joined;
 
-      return gap < IDLE_TIMEOUT_MS ? activeMs + gap : activeMs;
-    }, 0);
+    for (const run of runs) {
+      if (joined !== undefined && run.start - joined.end < IDLE_TIMEOUT_MS) {
+        joined.end = Math.max(joined.end, run.end);
+        continue;
+      }
+
+      activeMs += joined === undefined ? 0 : joined.end - joined.start;
+      joined = { ...run };
+    }
+
+    return activeMs + (joined === undefined ? 0 : joined.end - joined.start);
   }
-}
-
-function toHours(ms, maxHours) {
-  return Math.min(Math.round(ms / MS_PER_TENTH_OF_AN_HOUR) / 10, maxHours);
 }
 
 // Each agent adds up its transcripts by the same rules. A transcript is one Claude Code session or
@@ -376,11 +403,17 @@ class TranscriptTally {
     return {
       transcriptPeriod: this.#range.toPeriod(),
       sessions: this.#sessions,
-      activeHours: toHours(this.#activeMs, MAX_ACTIVE_HOURS),
-      longestSessionHours: toHours(this.#longestSessionMs, MAX_SESSION_HOURS),
+      activeHours: this.#toHours(this.#activeMs, MAX_ACTIVE_HOURS),
+      longestSessionHours: this.#toHours(this.#longestSessionMs, MAX_SESSION_HOURS),
       tokens: this.#tokens,
       models: this.#models.rank(),
     };
+  }
+
+  #toHours(ms, maxHours) {
+    const hoursToOneDecimal = Number((ms / MS_PER_HOUR).toFixed(1));
+
+    return Math.min(hoursToOneDecimal, maxHours);
   }
 }
 
@@ -779,9 +812,8 @@ class ThreadTokens {
 async function readRollout(rollout) {
   const fileTokens = new ThreadTokens();
   const forkTokens = new ThreadTokens();
-  const fileActivity = new SessionActivity();
-  const forkActivity = new SessionActivity();
   const range = new TimeRange();
+  let activity = new SessionActivity();
   let threadMeta;
   let hasForkEnd = false;
   let model;
@@ -792,21 +824,24 @@ async function readRollout(rollout) {
     const time = Date.parse(record?.timestamp);
 
     range.include(time);
-    fileActivity.include(time);
 
     // A fork also holds the `session_meta` of its parent, after its own.
     if (record?.type === 'session_meta' && threadMeta === undefined) {
       threadMeta = payload;
     }
 
-    hasForkEnd ||=
+    const endsFork =
       threadMeta?.forked_from_id !== undefined &&
       payload?.type === 'thread_settings_applied' &&
       payload.thread_id === threadMeta.id;
 
-    if (hasForkEnd) {
-      forkActivity.include(time);
+    // The active time of a fork starts at the end of its copy.
+    if (endsFork && !hasForkEnd) {
+      activity = new SessionActivity();
     }
+
+    hasForkEnd ||= endsFork;
+    activity.include(time);
 
     if (record?.type === 'turn_context') {
       model = payload?.model;
@@ -829,7 +864,7 @@ async function readRollout(rollout) {
     threadMeta?.source?.subagent === undefined && threadMeta?.source?.internal === undefined;
 
   return {
-    activeMs: (hasForkEnd ? forkActivity : fileActivity).countActiveMs(),
+    activeMs: activity.countActiveMs(),
     isSession: isRootThread && threadTokens.hasResponse,
     models: threadTokens.models,
     range,

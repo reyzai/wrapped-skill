@@ -24,7 +24,7 @@ node skills/wrapped/scripts/build-profile.mjs --output profile.json
 - The script prints the payload to stdout. `--output <path>` writes it to a file.
 - On a machine with no Claude Code and no Codex CLI history, the script prints an error, exits with code 1 and writes no payload.
 - The script reads each file line by line. It skips a line longer than 32 MiB.
-- The script holds one entry for each active day, at most 1000 names for each name list and one count for each word of the common word list. For a Claude Code project, it holds the paths of its transcripts. For a Claude Code session, it holds one entry for each assistant message and skill call, and one time for each record. For a Codex CLI thread, it holds one time for each record. It walks the Codex CLI session folders one folder at a time, so it never holds the paths of the whole history.
+- The script holds one entry for each active day, at most 1000 names for each name list and one count for each word of the common word list. For a Claude Code project, it holds the paths of its transcripts. For a Claude Code session, it holds one entry for each assistant message and skill call, and one run of activity for each idle gap and each transcript file. For a Codex CLI thread, it holds one run of activity for each idle gap. It walks the Codex CLI session folders one folder at a time, so it never holds the paths of the whole history.
 - Skill and command names upload as the developer or the agent typed them. A name that does not match the schema pattern never uploads.
 - A model name uploads only when it starts with the prefix of a known vendor: `claude-` (Anthropic), or `gpt-`, `chatgpt-`, `codex-` or `o` and a digit, such as `o3` (OpenAI). Every other name, such as a custom deployment, counts under the one name `other`. The schema holds the same rule.
 
@@ -173,7 +173,7 @@ The schema refuses a quote over 80 code points. It also refuses a control or for
 Each agent block holds `activeHours` and `longestSessionHours`. Both come from the times of the transcript records.
 
 1. Sort the times of the records of one session.
-2. Add each gap between two times that is less than 15 minutes. Skip a longer gap as idle time. WakaTime uses the same default timeout.
+2. Add each gap between two times that is less than 15 minutes. Skip a gap of 15 minutes or more as idle time, so a gap of exactly 15 minutes is idle. WakaTime uses the same default timeout.
 3. `activeHours` adds the active time of every session. `longestSessionHours` is the largest active time of one session.
 4. Round each number to one decimal of an hour, once, from the total in milliseconds.
 

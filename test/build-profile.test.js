@@ -56,7 +56,7 @@ async function writeTranscript(claudeConfigDir, sessionPath, records) {
   await writeFile(path, `${lines.join('\n')}\n`);
 }
 
-function toTurn(type, time) {
+function toTranscriptRecord(type, time) {
   const timestamp = `2026-10-01T${time}:00.000Z`;
 
   const message =
@@ -242,14 +242,14 @@ test('counts no word of a paste marker, a slash command name or bash mode input'
 
 test('adds the gaps under 15 minutes between the records of each Claude Code session', async (context) => {
   const claudeConfigDir = await createTempDir(context);
-  const subagent = { ...toTurn('assistant', '09:20'), isSidechain: true };
+  const subagent = { ...toTranscriptRecord('assistant', '09:20'), isSidechain: true };
 
   await writeTranscript(claudeConfigDir, 'session-a', [
-    toTurn('user', '09:00'),
-    toTurn('assistant', '09:05'),
-    toTurn('user', '09:10'),
-    toTurn('user', '10:00'),
-    toTurn('assistant', '10:05'),
+    toTranscriptRecord('user', '09:00'),
+    toTranscriptRecord('assistant', '09:05'),
+    toTranscriptRecord('user', '09:10'),
+    toTranscriptRecord('user', '10:00'),
+    toTranscriptRecord('assistant', '10:05'),
   ]);
 
   await writeTranscript(claudeConfigDir, 'session-a/subagents/agent-1', [
@@ -258,15 +258,19 @@ test('adds the gaps under 15 minutes between the records of each Claude Code ses
   ]);
 
   await writeTranscript(claudeConfigDir, 'session-b', [
-    ...['12:00', '12:10', '12:20', '12:30', '12:40', '12:50'].map((time) => toTurn('user', time)),
-    ...['13:00', '13:10', '13:20', '13:30', '13:40', '13:50'].map((time) => toTurn('user', time)),
-    toTurn('assistant', '14:00'),
-    toTurn('user', '14:15'),
+    ...['12:00', '12:10', '12:20', '12:30', '12:40', '12:50'].map((time) =>
+      toTranscriptRecord('user', time),
+    ),
+    ...['13:00', '13:10', '13:20', '13:30', '13:40', '13:50'].map((time) =>
+      toTranscriptRecord('user', time),
+    ),
+    toTranscriptRecord('assistant', '14:00'),
+    toTranscriptRecord('user', '14:15'),
   ]);
 
   await writeTranscript(claudeConfigDir, 'session-without-reply', [
-    toTurn('user', '16:00'),
-    toTurn('user', '16:10'),
+    toTranscriptRecord('user', '16:00'),
+    toTranscriptRecord('user', '16:10'),
   ]);
 
   const { claudeCode } = await buildProfile(claudeConfigDir);
@@ -282,7 +286,7 @@ test('caps the longest session at the hours of a leap year', async (context) => 
   await writeTranscript(
     claudeConfigDir,
     'session-a',
-    times.map((timestamp) => ({ ...toTurn('assistant', '00:00'), timestamp })),
+    times.map((timestamp) => ({ ...toTranscriptRecord('assistant', '00:00'), timestamp })),
   );
 
   const { claudeCode } = await buildProfile(claudeConfigDir);

@@ -156,13 +156,13 @@
       }
     },
     "activeHours": {
-      "description": "The active time of every session, in hours, rounded to one decimal. The active time of a session is the sum of the gaps of less than 15 minutes between its records, in time order. Sessions that run at the same time each count, so the sum can pass the wall-clock time. The script caps it at 1 000 000. Added in 1.4.0.",
+      "description": "Active hours of all sessions, to one decimal. A gap of 15 minutes or more between records counts as idle. Added in 1.4.0.",
       "type": "number",
       "minimum": 0,
       "maximum": 1000000
     },
     "longestSessionHours": {
-      "description": "The active time of the session with the most active time, in hours, rounded to one decimal. The script caps it at 8784, the hours of a leap year. Added in 1.4.0.",
+      "description": "Active hours of the busiest session, to one decimal. Capped at 8784, the hours of a leap year. Added in 1.4.0.",
       "type": "number",
       "minimum": 0,
       "maximum": 8784
@@ -238,7 +238,7 @@
       "pattern": "^[a-z]+$"
     },
     "topWords": {
-      "description": "The words that the developer typed most often in prompts, at most ten, by uses and then by word. A word counts only when it is in the common English word list, is no stop word, and passes the quote scrub unchanged. Added in 1.4.0.",
+      "description": "The ten words typed most often in prompts. Each is a common English word, no stop word, and passes the quote scrub. Added in 1.4.0.",
       "type": "array",
       "maxItems": 10,
       "items": {

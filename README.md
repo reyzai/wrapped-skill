@@ -24,8 +24,8 @@ node skills/wrapped/scripts/build-profile.mjs --output profile.json
 - The script prints the payload to stdout. `--output <path>` writes it to a file.
 - On a machine with no Claude Code and no Codex CLI history, the script prints an error, exits with code 1 and writes no payload.
 - The script reads each file line by line. It skips a line longer than 32 MiB.
-- The script holds one entry for each active day, at most 1000 names for each name list and one count for each word of the common word list. For a Claude Code project, it holds the paths of its transcripts. For a Claude Code session, it holds one entry for each assistant message and skill call, and one run of activity for each idle gap and each transcript file. For a Codex CLI thread, it holds one run of activity for each idle gap. It walks the Codex CLI session folders one folder at a time, so it never holds the paths of the whole history.
-- Skill and command names upload as the developer or the agent typed them. A name that does not match the schema pattern never uploads.
+- The script holds one entry for each active day, at most 1000 names for each name list and one count for each word of the common word list. For a Claude Code project, it holds the paths of its transcripts. For a Claude Code session, it holds one entry for each assistant message, and one run of activity for each idle gap and each transcript file. For a Codex CLI thread, it holds one run of activity for each idle gap. It walks the Codex CLI session folders one folder at a time, so it never holds the paths of the whole history.
+- Skill and command names upload as the developer typed them. A name that does not match the schema pattern never uploads.
 - A model name uploads only when it starts with the prefix of a known vendor: `claude-` (Anthropic), or `gpt-`, `chatgpt-`, `codex-` or `o` and a digit, such as `o3` (OpenAI). Every other name, such as a custom deployment, counts under the one name `other`. The schema holds the same rule.
 
 ### What the numbers count
@@ -41,8 +41,9 @@ Each agent has its own block in the payload: `claudeCode` and `codex`. The block
 - `history.jsonl` gives `prompts`, `activeDays`, `promptsByHour`, `commands`, `repeatedPrompts`, the `promptsWith…` counts and `topWords`. `promptHistoryPeriod` covers them.
 - The transcripts give `sessions`, `activeHours`, `longestSessionHours`, `tokens`, `skills`, `stops` and `agentPhrases`. `transcriptPeriod` covers them.
 - A prompt is a typed line. A slash command with text after it counts as a command and as a prompt. A bare slash command, such as `/clear`, counts as a command only. Bash mode input (`!`) counts as neither.
-- A skill use is a Skill tool call or a slash command that starts a skill. A transcript shows a typed skill as a command record followed by a meta record that starts with `Base directory for this skill`.
-- A slash command whose name the transcripts show as a skill never counts as a command.
+- A skill use is a slash command that the developer typed and that starts a skill. A transcript shows it as a command record in the main thread, followed by a meta record that starts with `Base directory for this skill`.
+- A skill that the agent starts through its Skill tool does not count. Its meta record follows the tool result, not a command record. Before schema `1.5.0`, the script counted it too.
+- A slash command whose name the transcripts show as a skill, typed or started by the agent, never counts as a command.
 - A model use is one assistant message. The ranking holds the `model` of each message, counted once.
 - A repeated prompt is a prompt that repeats an earlier prompt word for word. Case and runs of white space do not count as a difference. The script remembers 100 000 distinct prompts, as hashes.
 - The `uses` of a repeated quote count the same prompts as `repeatedPrompts` does.
@@ -77,11 +78,11 @@ The Codex numbers have the Claude Code definitions. Only the records differ.
 
 `schema/profile.schema.json` defines the payload. Its `$id` and the `schemaVersion` field hold the same version.
 
-- Each new field needs a new version in the `$id`, such as `1.1.0`. The quotes and the counts of stops, phrases and words came in `1.3.0`. The top words and the active hours came in `1.4.0`.
+- Each new field needs a new version in the `$id`, such as `1.1.0`. The quotes and the counts of stops, phrases and words came in `1.3.0`. The top words and the active hours came in `1.4.0`. The count of typed skills only came in `1.5.0`.
 - A new field in a minor version is optional, so an older payload stays valid.
-- Until launch, our own site is the only reader. So a field that becomes optional, such as `claudeCode` in `1.2.0`, is a minor version. After launch, it needs a new major version.
+- Until launch, our own site is the only reader. So a field that becomes optional, such as `claudeCode` in `1.2.0`, is a minor version. So is a field that changes meaning, such as `skills` in `1.5.0`. After launch, each of them needs a new major version.
 - In the new schema, the `schemaVersion` `const` becomes an `enum` of every accepted version.
-- A field that changes meaning or goes away needs a new major version.
+- After launch, a field that changes meaning or goes away needs a new major version.
 
 ### How far back the history goes
 
@@ -104,7 +105,7 @@ On the same machine, the Codex CLI history held 91 MB of session files and went 
 #### Codex CLI
 
 - Commands. Codex CLI keeps typed slash commands in memory only, so `history.jsonl` holds none. The Codex block has no `commands`.
-- Skills. The session files mark no skill use that the model starts. An explicit `$skill` mention injects the skill text, but no real history has shown that record yet. The Codex block has no `skills`.
+- Skills. The agent loads a skill when it reads the `SKILL.md` file with a shell command, so the session files mark no skill use. A typed `$skill` mention is prompt text, and no record that marks a typed skill has been seen in real history yet. The Codex block has no `skills`.
 - Cache writes on a ChatGPT sign-in. Codex CLI writes `cache_write_input_tokens`, but the server reports it as 0 for ChatGPT accounts. Older versions of Codex CLI do not write the field at all. The script then reports 0 cache writes.
 - Prompts of `codex exec`. A non-interactive run writes no `history.jsonl` record. Its session still counts.
 - Archived sessions. Codex CLI moves an archived session to `archived_sessions/`, and the script does not read that folder.

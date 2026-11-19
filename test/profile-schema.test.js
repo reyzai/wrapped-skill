@@ -71,7 +71,7 @@ const PROFILE = {
     transcriptPeriod: { end: '2026-10-03', start: '2026-10-01' },
   },
   ownerName: 'Ada Lovelace',
-  schemaVersion: '1.4.0',
+  schemaVersion: '1.5.0',
 };
 
 const FIELDS_ADDED_IN_1_3_0 = [
@@ -106,6 +106,10 @@ function withSkillName(name) {
 
 test('accepts a complete profile', () => {
   assert.ok(validate(PROFILE), JSON.stringify(validate.errors));
+});
+
+test('accepts a 1.4.0 profile, whose skills also hold the skills that the agent started', () => {
+  assert.ok(validate({ ...PROFILE, schemaVersion: '1.4.0' }), JSON.stringify(validate.errors));
 });
 
 test('accepts a 1.3.0 profile with no top words and no active hours', () => {

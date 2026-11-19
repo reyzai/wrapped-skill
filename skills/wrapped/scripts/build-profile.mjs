@@ -16,7 +16,7 @@ import { isControlCharacter } from './scrub-quote.mjs';
 import { readCountableWords, WordCounter } from './top-words.mjs';
 
 // The `$id` of `schema/profile.schema.json` holds the same version.
-export const SCHEMA_VERSION = '1.4.0';
+export const SCHEMA_VERSION = '1.5.0';
 
 // The schema holds the same cap.
 export const MAX_OWNER_NAME_LENGTH = 100;
@@ -250,7 +250,9 @@ async function listEntries(directory) {
   }
 }
 
-async function readClaudePromptHistory(claudeConfigDir, skills) {
+// A slash command whose name the transcripts show as a skill, typed or started by the agent, is no
+// command.
+async function readClaudePromptHistory(claudeConfigDir, skillNames) {
   const commands = new NameCounter();
   const promptTally = new PromptTally();
   const words = new WordCounter(await readCountableWords());
@@ -264,7 +266,7 @@ async function readClaudePromptHistory(claudeConfigDir, skills) {
 
     const command = COMMAND_PATTERN.exec(entry.display);
 
-    if (command !== null && !skills.has(command[1])) {
+    if (command !== null && !skillNames.has(command[1])) {
       commands.count(command[1]);
     }
 
@@ -567,26 +569,16 @@ function isSkillText(record) {
   return isMainMeta && toText(record.message).startsWith(SKILL_TEXT_PREFIX);
 }
 
-function toSkillCall(block) {
-  const isSkillCall = block?.type === 'tool_use' && block.name === 'Skill';
-
-  if (!isSkillCall || typeof block.id !== 'string' || typeof block.input?.skill !== 'string') {
-    return undefined;
-  }
-
-  return { id: block.id, skill: block.input.skill };
-}
-
 async function readSession(transcripts) {
   // Claude Code writes one record for each content block of a message. A forked subagent copies
   // the records of its parent. Each copy repeats the message id with a usage snapshot. The last
   // snapshot holds the most output tokens.
-  // The maps and the sets hold one entry for each message, skill call and stop of one session.
-  // Thus they do not grow with the whole history.
+  // The maps and the sets hold one entry for each message and stop of one session. Thus they do not
+  // grow with the whole history.
   const usageByMessage = new Map();
-  const skillCallIds = new Set();
   const models = new NameCounter();
   const skills = new NameCounter();
+  const calledSkills = new NameCounter();
   const range = new TimeRange();
   const activity = new SessionActivity();
   const stops = new StopCounter();
@@ -603,7 +595,7 @@ async function readSession(transcripts) {
       activity.include(time);
 
       // A typed skill writes its command record and then its text record. The text record of a
-      // Skill tool call comes after the tool result instead.
+      // Skill tool call comes after the tool result instead, so the agent's own skills never count.
       if (previousCommand !== undefined && isSkillText(record)) {
         skills.count(previousCommand);
       }
@@ -631,13 +623,10 @@ async function readSession(transcripts) {
 
       const blocks = Array.isArray(record.message.content) ? record.message.content : [];
 
-      for (const skillCall of blocks.map(toSkillCall)) {
-        if (skillCall === undefined || skillCallIds.has(skillCall.id)) {
-          continue;
+      for (const block of blocks) {
+        if (block?.type === 'tool_use' && block.name === 'Skill') {
+          calledSkills.count(block.input?.skill);
         }
-
-        skillCallIds.add(skillCall.id);
-        skills.count(skillCall.skill);
       }
     }
   }
@@ -645,6 +634,7 @@ async function readSession(transcripts) {
   return {
     activeMs: activity.countActiveMs(),
     agentPhrases,
+    calledSkills,
     isSession: usageByMessage.size > 0,
     models,
     range,
@@ -691,6 +681,7 @@ async function listSessionTranscripts(projectDir) {
 async function readTranscripts(claudeConfigDir) {
   const projectsDir = join(claudeConfigDir, 'projects');
   const skills = new NameCounter();
+  const skillNames = new NameCounter();
   const transcriptTally = new TranscriptTally();
   const stops = new StopCounter();
   const agentPhrases = new AgentPhraseCounter();
@@ -701,17 +692,19 @@ async function readTranscripts(claudeConfigDir) {
 
       transcriptTally.add(session);
       skills.merge(session.skills);
+      skillNames.merge(session.skills);
+      skillNames.merge(session.calledSkills);
       stops.merge(session.stops);
       agentPhrases.merge(session.agentPhrases);
     }
   }
 
-  return { agentPhrases, skills, stops, transcriptTally };
+  return { agentPhrases, skillNames, skills, stops, transcriptTally };
 }
 
 async function readClaudeCode(claudeConfigDir) {
   const transcripts = await readTranscripts(claudeConfigDir);
-  const promptHistory = await readClaudePromptHistory(claudeConfigDir, transcripts.skills);
+  const promptHistory = await readClaudePromptHistory(claudeConfigDir, transcripts.skillNames);
 
   return {
     block: {

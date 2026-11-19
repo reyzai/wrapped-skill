@@ -359,16 +359,69 @@ test('adds the final token usage of each assistant message once per session', as
   });
 });
 
-test('lists the skills that the agent called or the developer typed, once each', async () => {
+test('lists only the skills that the developer typed in the main thread', async () => {
   const { claudeCode } = await buildProfile(`${FIXTURES}history`);
 
   assert.deepEqual(claudeCode.skills, {
-    distinctNames: 2,
-    top: [
-      { name: 'tdd', uses: 4 },
-      { name: 'code-review', uses: 1 },
-    ],
-    uses: 5,
+    distinctNames: 1,
+    top: [{ name: 'tdd', uses: 1 }],
+    uses: 1,
+  });
+});
+
+test('counts each run of a typed skill and no skill that the agent started', async (context) => {
+  const claudeConfigDir = await createTempDir(context);
+
+  const typeSkill = (name, time) => [
+    {
+      isSidechain: false,
+      message: { content: `<command-name>/${name}</command-name>`, role: 'user' },
+      timestamp: `2026-10-01T${time}:00.000Z`,
+      type: 'user',
+    },
+    {
+      isMeta: true,
+      isSidechain: false,
+      message: { content: [{ text: `Base directory for this skill: /s/${name}`, type: 'text' }] },
+      timestamp: `2026-10-01T${time}:01.000Z`,
+      type: 'user',
+    },
+  ];
+
+  const startSkill = {
+    isSidechain: false,
+    message: {
+      content: [
+        { id: 'toolu_1', input: { skill: 'conventional-commit' }, name: 'Skill', type: 'tool_use' },
+      ],
+      id: 'msg-1',
+      model: 'claude-opus-4-5',
+      usage: { input_tokens: 1, output_tokens: 1 },
+    },
+    timestamp: '2026-10-01T10:05:00.000Z',
+    type: 'assistant',
+  };
+
+  await writeTranscript(claudeConfigDir, 'typed', [
+    ...typeSkill('wrapped', '10:00'),
+    startSkill,
+    {
+      isMeta: true,
+      isSidechain: false,
+      message: { content: [{ text: 'Base directory for this skill: /s/c', type: 'text' }] },
+      sourceToolUseID: 'toolu_1',
+      timestamp: '2026-10-01T10:05:02.000Z',
+      type: 'user',
+    },
+    ...typeSkill('wrapped', '10:10'),
+  ]);
+
+  const { claudeCode } = await buildProfile(claudeConfigDir);
+
+  assert.deepEqual(claudeCode.skills, {
+    distinctNames: 1,
+    top: [{ name: 'wrapped', uses: 2 }],
+    uses: 2,
   });
 });
 

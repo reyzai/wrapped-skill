@@ -428,7 +428,7 @@ test('agrees with the script on the version, the name pattern and the caps', () 
   assert.ok(SCHEMA.$id.endsWith(`/${SCHEMA_VERSION}.json`), SCHEMA.$id);
   assert.equal(SCHEMA.$defs.name.pattern, NAME_PATTERN.source);
   assert.equal(SCHEMA.$defs.modelName.pattern, `${MODEL_VENDOR_PATTERN.source}|^${OTHER_MODELS}$`);
-  assert.equal(SCHEMA.$defs.ranking.properties.top.maxItems, MAX_TOP_NAMES);
+  assert.equal(SCHEMA.$defs.rankingShape.properties.top.maxItems, MAX_TOP_NAMES);
   assert.equal(SCHEMA.properties.ownerName.maxLength, MAX_OWNER_NAME_LENGTH);
   assert.equal(SCHEMA.$defs.quote.maxLength, MAX_QUOTE_LENGTH);
   assert.equal(
@@ -450,6 +450,4 @@ test('agrees with the script on the version, the name pattern and the caps', () 
       return `[${letter}${letter.toUpperCase()}]`;
     }),
   );
-  assert.equal(SCHEMA.$defs.shellCommands.properties.top.maxItems, MAX_TOP_NAMES);
-  assert.equal(SCHEMA.$defs.editedFiles.properties.top.maxItems, MAX_TOP_NAMES);
 });

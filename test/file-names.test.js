@@ -51,6 +51,25 @@ test('drops a file name that looks like a secret file', () => {
     'htpasswd',
     'known_hosts',
     'kubeconfig',
+    'kubeconfig-prod.yaml',
+    '/home/dev/.codex/auth.json',
+    '/home/dev/.gemini/oauth_creds.json',
+    'aws-creds.txt',
+    'AuthKey_ABC123.p8',
+    'prod.env.local',
+    'env.production',
+    'dev.vars',
+    'wp-config.php',
+    'sa-key.json',
+    'firebase-admin-key.json',
+    'gcp_key.json',
+    'a1b2c3d4e5f6g7h8i9j0k1.txt',
+    'ghp_notes.txt',
+    'gho_backup.md',
+    'github_pat_old.txt',
+    'sk-proj.txt',
+    'xoxb-bot.txt',
+    'AKIAIOSF.csv',
   ];
 
   for (const path of paths) {
@@ -73,7 +92,17 @@ test('drops a dotfile, a name with a space and a name over the length cap', () =
 });
 
 test('keeps a name that only holds a secret word inside another word', () => {
-  for (const name of ['tokenizer.ts', 'keyboard.tsx', 'environment.ts', 'monkey.ts']) {
+  const names = [
+    'tokenizer.ts',
+    'keyboard.tsx',
+    'environment.ts',
+    'monkey.ts',
+    'story-player.tsx',
+    'desk-lamp.tsx',
+    'internationalization.ts',
+  ];
+
+  for (const name of names) {
     assert.equal(toFileName(`src/${name}`), name);
   }
 });

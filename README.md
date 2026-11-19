@@ -245,12 +245,11 @@ Each agent block holds `shellCommands` and `editedFiles`. Both come from the too
 5. Skip a comment, and an arithmetic `(( ))`. Keep a `( )` glued to a word in that word, such as an array `=(a b)`, a glob `@(a|b)` or a function definition `name()`. Only `$( )`, `<( )`, `>( )` and a `( )` that starts a command hold commands.
 6. Skip each environment value, such as `FOO=bar`, before the program.
 7. Skip a wrapper or a keyword that runs the next word: `sudo`, `time`, `nohup`, `env`, `nice`, `exec`, `command`, `if`, `then`, `else`, `elif`, `while`, `until`, `do` and `!`. When an option follows it, as in `sudo -u deploy`, drop the command. An option can carry a value, such as a user name.
-8. The program is the next word. It must match `^[a-z0-9][a-z0-9._-]{0,31}$`. So a path, a URL, a variable, a quote, a capital, an `=` or a `:` drops the command, as in `./scripts/run.sh` or `/usr/bin/env node`.
-9. Skip a shell keyword or a builtin that only sets up the shell or its flow: `cd`, `pushd`, `popd`, `export`, `set`, `unset`, `shift`, `source`, `alias`, `declare`, `local`, `readonly`, `shopt`, `trap`, `true`, `false`, `exit`, `return`, `break`, `continue`, `for`, `in`, `select`, `function`, `done`, `fi`, `esac`, and the fish keywords `begin` and `end`.
-10. Stop at `case`. Its patterns end with `)`, so they would read as commands.
-11. For a known runner, add the next word when it is in the runner's fixed list of subcommands, as in `pnpm test`, `git push` or `npm run`. Any other next word, such as a package script, a make target, a package or a git alias, is project text. Then the runner stands alone, as in `pnpm` or `make`.
+8. The program is the next word. It must be in the fixed list of well-known public programs in `shell-commands.mjs`: shells, common Unix tools, the runners, language tools, cloud CLIs, package managers and editors, about 250 names. Any other program drops: a project CLI such as `acme-cli`, a script such as `./scripts/deploy.sh`, a shell function, a shell keyword or builtin such as `cd` or `export`, a value, an IP address or a key.
+9. Stop at `case`. Its patterns end with `)`, so they would read as commands.
+10. For a runner, add the next word when it is in the runner's fixed list of subcommands, as in `pnpm test`, `git push` or `npm run`. Any other next word, such as a package script, a make target, a package or a git alias, is project text. Then the runner stands alone, as in `pnpm` or `make`.
 
-The runners are `brew`, `bun`, `bundle`, `cargo`, `deno`, `docker`, `dotnet`, `gh`, `git`, `go`, `kubectl`, `npm`, `pip`, `pip3`, `pnpm`, `terraform`, `tofu`, `turbo`, `uv` and `yarn`. `shell-commands.mjs` holds the subcommands of each. `npx`, `bunx` and `uvx` keep no next word, because it is a package name. The schema holds the name pattern.
+The runners are `brew`, `bun`, `bundle`, `cargo`, `deno`, `docker`, `dotnet`, `gh`, `git`, `go`, `kubectl`, `npm`, `pip`, `pip3`, `pnpm`, `terraform`, `tofu`, `turbo`, `uv` and `yarn`. `shell-commands.mjs` holds the subcommands of each. `npx`, `bunx` and `uvx` keep no next word, because it is a package name. The schema holds the shape of a name only: each word matches `[a-z0-9][a-z0-9._-]{0,31}`.
 
 ### The file name
 
@@ -258,21 +257,23 @@ The runners are `brew`, `bun`, `bundle`, `cargo`, `deno`, `docker`, `dotnet`, `g
 
 - The name must match `^[\w+[][\w.+[\]-]{0,99}$`. So a dotfile never uploads, such as `.env`, `.env.local`, `.npmrc`, `.netrc` or `.gitignore`. A name with a space never uploads either.
 - A name that looks like a secret file never uploads. The check runs on the name in lower case:
-  - a name that ends with `.env`, such as `production.env`;
-  - a key or a keystore: `id_rsa*`, `id_dsa*`, `id_ecdsa*`, `id_ed25519*`, and `.pem`, `.key`, `.p12`, `.pfx`, `.jks`, `.keystore`, `.kdbx`, `.ppk`, `.ovpn`, `.gpg`, `.asc`, `.tfvars` and `.tfstate` files;
-  - `npmrc`, `netrc`, `pypirc`, `pgpass` and `htpasswd`, also with a leading `_`, and `known_hosts`, `authorized_keys` and `kubeconfig`;
-  - a name that holds `secret`, `credential`, `password`, `passwd`, `private-key`, `api-key` or `service-account`, with or without the `-` or with a `_`;
-  - a name with the word `token` or `tokens` between separators, such as `token.json`. `tokenizer.ts` stays.
-- The schema holds the name pattern. It cannot hold the secret list, because a JSON Schema pattern has no case-insensitive flag.
+  - a key or a keystore: `id_rsa*`, `id_dsa*`, `id_ecdsa*`, `id_ed25519*`, and `.pem`, `.key`, `.p8`, `.p12`, `.pfx`, `.jks`, `.keystore`, `.kdbx`, `.ppk`, `.ovpn`, `.gpg`, `.asc`, `.tfvars`, `.tfstate` and `.vars` files, such as `dev.vars`;
+  - an environment file: a name that ends with `.env`, holds `.env.` or starts with `env.`, such as `production.env`, `prod.env.local` or `env.production`;
+  - a name that holds `secret`, `credential`, `creds`, `password`, `passwd`, `private-key`, `api-key` or `service-account`, with or without the `-` or with a `_`;
+  - a name with the word `token` or `tokens` between separators, such as `token.json`. `tokenizer.ts` stays;
+  - `auth.json`, `oauth_creds.json`, a name that ends with `-key.json` or `_key.json`, `wp-config.php`, and a name that starts with `kubeconfig`;
+  - `npmrc`, `netrc`, `pypirc`, `pgpass` and `htpasswd`, also with a leading `_`, and `known_hosts` and `authorized_keys`;
+  - a token value: a key prefix such as `ghp_`, `gho_`, `github_pat_`, `sk-`, `xoxb-` or `AKIA`, or a run of 20 or more letters and digits with a digit in it.
+- The schema refuses the same secret names in any case, with a `not` pattern on `fileName`. It writes each letter as a class such as `[eE]`, because a JSON Schema pattern has no case-insensitive flag. The token value check runs in the script only.
 
 ### Gaps of the shell commands and the edited files
 
 | Gap | Mitigation |
 | --- | --- |
-| A program or a file name can name a project, a person or a company, such as `acme-cli` or `acme-pitch.md`. | The consent text says so. A command name holds no argument, and a file name holds no folder. |
-| A secret file with a name outside the list uploads its name, such as `prod.yaml`. Its content never uploads. | The list holds the common names of key and secret files. |
+| A file name can name a project, a person or a company, such as `acme-pitch.md`. | The consent text says so. A file name holds no folder. A command name is always a known public program. |
+| A well-known program outside the list does not count. | The list holds about 250 common programs. A new entry is one word in `shell-commands.mjs`. |
+| A secret file with a name outside the list uploads its name, such as `prod.yaml`. Its content never uploads. | The list holds the common names of key, credential and environment files, and token values. |
 | A command after a heredoc with no delimiter line, or after a `case` statement, does not count. | None needed. The script prefers to drop. |
-| A function that the script defines and calls counts under its name, such as `greet`. Its definition, `greet() { … }`, does not count. | It matches the name pattern, so it holds no path or value. On real history, such names had few uses. |
 | A long history can edit more than 1000 different files. The counter then ignores each new name. | The ranking shows the ten most used names. A name with many uses usually comes before the bound. |
 | The Codex CLI fork rule and the copy of a subagent thread count as the tokens do. A fork from an older Codex CLI counts its whole file. | The same gap holds for the tokens. |
 

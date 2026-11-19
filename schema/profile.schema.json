@@ -2,7 +2,7 @@
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "https://wrapped.reyz.ai/schemas/profile/1.5.0.json",
   "title": "Profile",
-  "description": "The owner name, and the numbers and name lists that the wrapped skill computes from the local history of each coding agent. Each agent has its own block, so each name list and each number belongs to one agent. The Claude Code block also holds short quotes of prompts and the words that the developer typed most often. The agent picks each quote from a sample, and the script masks it. Each word is in a fixed list of common English words. Each block also names the shell commands that the agent ran and the files that it edited, with no path. Apart from the quotes, the words, the command names and the file names, the payload holds no prompt text, no path and no project name.",
+  "description": "The owner name, and the numbers and name lists that the wrapped skill computes from the local history of each coding agent. Each agent has its own block, so each name list and each number belongs to one agent. The Claude Code block also holds short quotes of prompts and the words that the developer typed most often. The agent picks each quote from a sample, and the script masks it. Each word is in a fixed list of common English words. Apart from the quotes, the words and the file names, the payload holds no prompt text, no path and no project name.",
   "type": "object",
   "additionalProperties": false,
   "required": ["schemaVersion"],
@@ -156,7 +156,7 @@
       }
     },
     "shellCommand": {
-      "description": "A program name, and for a known runner its subcommand, such as `pnpm test`. A path, an argument or a value never matches.",
+      "description": "Only a known program, or a runner and a listed subcommand, such as `pnpm test`. The pattern checks the shape only.",
       "type": "string",
       "minLength": 1,
       "maxLength": 65,
@@ -205,7 +205,11 @@
       "type": "string",
       "minLength": 1,
       "maxLength": 100,
-      "pattern": "^[\\w+[][\\w.+[\\]-]{0,99}$"
+      "pattern": "^[\\w+[][\\w.+[\\]-]{0,99}$",
+      "not": {
+        "type": "string",
+        "pattern": "\\.(?:[pP][eE][mM]|[kK][eE][yY]|[pP]8|[pP]12|[pP][fF][xX]|[jJ][kK][sS]|[kK][eE][yY][sS][tT][oO][rR][eE]|[kK][dD][bB][xX]|[pP][pP][kK]|[oO][vV][pP][nN]|[gG][pP][gG]|[aA][sS][cC]|[tT][fF][vV][aA][rR][sS]|[tT][fF][sS][tT][aA][tT][eE]|[vV][aA][rR][sS])(?:\\.|$)|^[iI][dD]_(?:[rR][sS][aA]|[dD][sS][aA]|[eE][cC][dD][sS][aA]|[eE][dD]25519)|[sS][eE][cC][rR][eE][tT]|[cC][rR][eE][dD][eE][nN][tT][iI][aA][lL]|[cC][rR][eE][dD][sS]|[pP][aA][sS][sS][wW](?:[oO][rR])?[dD]|[pP][rR][iI][vV][aA][tT][eE][_-]?[kK][eE][yY]|[aA][pP][iI][_-]?[kK][eE][yY]|[sS][eE][rR][vV][iI][cC][eE][_-]?[aA][cC][cC][oO][uU][nN][tT]|\\.[eE][nN][vV]$|\\.[eE][nN][vV]\\.|^[eE][nN][vV]\\.|(?:^|[._-])[tT][oO][kK][eE][nN][sS]?(?:[._-]|$)|^(?:[aA][uU][tT][hH]|[oO][aA][uU][tT][hH]_[cC][rR][eE][dD][sS])\\.[jJ][sS][oO][nN]$|[_-][kK][eE][yY]\\.[jJ][sS][oO][nN]$|^[wW][pP]-[cC][oO][nN][fF][iI][gG]\\.[pP][hH][pP]$|^[kK][uU][bB][eE][cC][oO][nN][fF][iI][gG]|^_?(?:[nN][pP][mM][rR][cC]|[nN][eE][tT][rR][cC]|[pP][yY][pP][iI][rR][cC]|[pP][gG][pP][aA][sS][sS]|[hH][tT][pP][aA][sS][sS][wW][dD])$|^(?:[kK][nN][oO][wW][nN]_[hH][oO][sS][tT][sS]|[aA][uU][tT][hH][oO][rR][iI][zZ][eE][dD]_[kK][eE][yY][sS])$"
+      }
     },
     "editedFiles": {
       "description": "The files that the agent edited or wrote, by file name. A deleted file is no edit. Added in 1.5.0.",

@@ -62,6 +62,20 @@ test('drops a command whose wrapper takes an option, since the option can hold a
   ]);
 });
 
+test('drops each program outside the fixed list of known programs', () => {
+  assertNames([
+    ['acme-cli sync', []],
+    ['deploy-acme.sh --prod', []],
+    ['deploy_acme() { echo hi; }; deploy_acme', []],
+    ['sudo acme-admin', []],
+    ['env PATH=/x acme-z', []],
+    ['for f (acme-billing customerx) echo $f', ['echo']],
+    ['192.168.1.20', []],
+    ['sk-ant-api03-abcdef', []],
+    ['python3.12 -V', []],
+  ]);
+});
+
 test('drops a program that is a path, a URL or holds a sign outside the name shape', () => {
   assertNames([
     ['/usr/bin/env node x.js', []],
@@ -132,7 +146,7 @@ test('names no value in parentheses after a word', () => {
     ['ls src/*.@(ts|tsx)', ['ls']],
     ['rm -- !(acme|keep)', ['rm']],
     ['[[ $branch =~ ^(main|acme-release)$ ]] && git push', ['git push']],
-    ['greet() { echo hi; }; greet', ['greet']],
+    ['greet() { echo hi; }; greet', []],
     ['diff <(ls a) >(cat)', ['diff', 'ls', 'cat']],
   ]);
 });
@@ -171,9 +185,9 @@ test('reads the commands of a shell keyword, and stops at a case statement', () 
 });
 
 test('gives only names that the schema pattern accepts', () => {
-  const names = listShellCommandNames('pnpm test; git push; python3.12 -V; k9s');
+  const names = listShellCommandNames('pnpm test; git push; python3 -V; k9s');
 
-  assert.deepEqual(names, ['pnpm test', 'git push', 'python3.12', 'k9s']);
+  assert.deepEqual(names, ['pnpm test', 'git push', 'python3', 'k9s']);
 
   for (const name of names) {
     assert.match(name, SHELL_COMMAND_PATTERN);

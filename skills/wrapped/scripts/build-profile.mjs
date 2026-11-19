@@ -387,7 +387,6 @@ class SessionActivity {
   }
 }
 
-// Each agent names the shell commands it ran and the files it edited by the same rules.
 class ToolCallTally {
   #shellCommands = new NameCounter(SHELL_COMMAND_PATTERN);
   #editedFiles = new NameCounter(FILE_NAME_PATTERN);
@@ -872,7 +871,6 @@ function toCodexShellScript(command) {
   return isShellScript ? script : undefined;
 }
 
-// A deleted file is no edit.
 function countCodexItem(item, toolCalls) {
   if (item?.type === 'CommandExecution') {
     toolCalls.countShellCommand(toCodexShellScript(item.command));

@@ -14,7 +14,10 @@ import {
   OTHER_MODELS,
   SCHEMA_VERSION,
 } from '../skills/wrapped/scripts/build-profile.mjs';
-import { FILE_NAME_PATTERN } from '../skills/wrapped/scripts/file-names.mjs';
+import {
+  FILE_NAME_PATTERN,
+  SECRET_FILE_NAME_PATTERN,
+} from '../skills/wrapped/scripts/file-names.mjs';
 import { MAX_PICKED_QUOTES } from '../skills/wrapped/scripts/quotes.mjs';
 import { MAX_QUOTE_LENGTH, QUOTE_PATTERN } from '../skills/wrapped/scripts/scrub-quote.mjs';
 import { SHELL_COMMAND_PATTERN } from '../skills/wrapped/scripts/shell-commands.mjs';
@@ -176,6 +179,42 @@ test('refuses a shell command name with a path, an argument, a value or a third 
 test('refuses an edited file name with a folder, a leading dot or a space', () => {
   for (const name of ['src/cart.ts', String.raw`src\cart.ts`, '.env', 'acme plan.md', '']) {
     assert.equal(validate(withEditedFileName(name)), false, name);
+  }
+});
+
+test('refuses an edited file name that looks like a key or a secrets file, in any case', () => {
+  const names = [
+    'server.pem',
+    'Server.PEM',
+    'tls.key',
+    'AuthKey_ABC.p8',
+    'ID_RSA',
+    'id_ed25519.pub',
+    'client_secret.json',
+    'Secrets.yaml',
+    'aws-credentials.json',
+    'oauth_creds.json',
+    'passwords.txt',
+    'production.env',
+    'prod.env.local',
+    'env.production',
+    'token.json',
+    'auth.json',
+    'sa-key.json',
+    'dev.vars',
+    'wp-config.php',
+    'kubeconfig',
+    'terraform.tfvars',
+  ];
+
+  for (const name of names) {
+    assert.equal(validate(withEditedFileName(name)), false, name);
+  }
+});
+
+test('accepts an edited file name with a secret word inside another word', () => {
+  for (const name of ['tokenizer.ts', 'keyboard.tsx', 'environment.ts', 'story-player.tsx']) {
+    assert.ok(validate(withEditedFileName(name)), name);
   }
 });
 
@@ -405,6 +444,12 @@ test('agrees with the script on the version, the name pattern and the caps', () 
   assert.equal(SCHEMA.$defs.longestSessionHours.maximum, MAX_SESSION_HOURS);
   assert.equal(SCHEMA.$defs.shellCommand.pattern, SHELL_COMMAND_PATTERN.source);
   assert.equal(SCHEMA.$defs.fileName.pattern, FILE_NAME_PATTERN.source);
+  assert.equal(
+    SCHEMA.$defs.fileName.not.pattern,
+    SECRET_FILE_NAME_PATTERN.source.replaceAll(/[a-z]/gu, (letter) => {
+      return `[${letter}${letter.toUpperCase()}]`;
+    }),
+  );
   assert.equal(SCHEMA.$defs.shellCommands.properties.top.maxItems, MAX_TOP_NAMES);
   assert.equal(SCHEMA.$defs.editedFiles.properties.top.maxItems, MAX_TOP_NAMES);
 });

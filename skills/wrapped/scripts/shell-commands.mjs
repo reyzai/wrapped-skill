@@ -1,9 +1,9 @@
-// The schema holds the same pattern. A command name is a program name, and for a known runner its
-// subcommand. Each word holds lower-case letters, digits, dots, underscores and hyphens only, so a
-// path, a URL, a quote, a variable and an environment value never pass.
-export const SHELL_COMMAND_PATTERN = /^[a-z0-9][a-z0-9._-]{0,31}(?: [a-z0-9][a-z0-9._-]{0,31})?$/u;
+// The schema holds the same pattern. A command name is a known program, and for a runner a listed
+// subcommand. The pattern checks the shape of those words only.
+const COMMAND_WORD = '[a-z0-9][a-z0-9._-]{0,31}';
 
-const COMMAND_WORD_PATTERN = /^[a-z0-9][a-z0-9._-]{0,31}$/u;
+export const SHELL_COMMAND_PATTERN = new RegExp(`^${COMMAND_WORD}(?: ${COMMAND_WORD})?$`, 'u');
+
 const ASSIGNMENT_PATTERN = /^[A-Za-z_]\w*=/u;
 
 // A runner keeps its next word only when the word is in this fixed list. Any other word, such as a
@@ -169,44 +169,33 @@ const COMMAND_PREFIXES = new Set([
   'while',
 ]);
 
-// A shell keyword and a builtin that only changes the state or the flow of the shell run no
-// program, so they are no command. The words after `for`, `select` and `function` are names and
-// values. `begin` and `end` are fish keywords.
-const NO_PROGRAMS = new Set([
-  'alias',
-  'begin',
-  'break',
-  'cd',
-  'continue',
-  'declare',
-  'done',
-  'end',
-  'esac',
-  'exit',
-  'export',
-  'false',
-  'fi',
-  'for',
-  'function',
-  'in',
-  'local',
-  'popd',
-  'pushd',
-  'readonly',
-  'return',
-  'select',
-  'set',
-  'shift',
-  'shopt',
-  'source',
-  'trap',
-  'true',
-  'unset',
+// Only a well-known public program counts. Any other program drops, such as a project CLI, a
+// script, a shell function, a shell keyword or a value, so no project name and no secret uploads.
+const KNOWN_PROGRAMS = new Set([
+  ...RUNNER_SUBCOMMANDS.keys(),
+  ...`
+    bash sh zsh fish dash ksh pwsh
+    ls cat grep egrep rg ag fd find sed awk gawk cut tr sort uniq wc head tail less more tee xargs
+    echo printf test pwd which type file stat du df free ps top htop kill pkill pgrep killall
+    sleep timeout date printenv touch mkdir rmdir rm cp mv ln chmod chown tar zip unzip gzip gunzip
+    zcat xz bzip2 7z rsync scp ssh ssh-keygen curl wget ping dig nslookup host nc netstat ss ip
+    lsof uname hostname whoami id uptime watch diff cmp comm patch base64 md5sum sha256sum shasum
+    openssl basename dirname realpath readlink mktemp seq nl column paste join fold od xxd hexdump
+    strings tree man crontab systemctl journalctl launchctl open xdg-open pbcopy pbpaste clear
+    read wait apt apt-get dnf yum pacman apk snap flatpak dpkg rpm
+    glab make cmake just ninja gcc g++ clang rustc rustup node npx bunx uvx corepack nvm fnm volta
+    tsc tsx ts-node esbuild vite vitest jest mocha playwright cypress eslint prettier oxlint oxfmt
+    biome nx webpack rollup python python3 pipx poetry pytest ruff black mypy pyright flake8
+    isort tox ruby gem rake rails rspec php composer java javac mvn gradle kotlin swift xcodebuild
+    xcrun docker-compose podman helm k9s minikube kind ansible ansible-playbook vagrant packer
+    aws gcloud gsutil az wrangler vercel netlify fly flyctl heroku firebase supabase
+    psql mysql sqlite3 redis-cli mongosh pg_dump pg_restore jq yq protoc buf ffmpeg ffprobe magick
+    convert identify code vim nvim nano emacs tmux screen direnv mise asdf lefthook pre-commit
+    shellcheck shfmt hyperfine claude codex
+  `
+    .trim()
+    .split(/\s+/u),
 ]);
-
-// The patterns of a `case` statement end with `)`, which the split reads as the end of a command.
-// So the reading stops at `case`, and no pattern becomes a name.
-const CASE_KEYWORD = 'case';
 
 const BLANKS = new Set([' ', '\t', '\r']);
 const QUOTES = new Set(["'", '"', '`']);
@@ -444,11 +433,13 @@ export function listShellCommandNames(script) {
 
     const program = words[programIndex];
 
-    if (program === CASE_KEYWORD) {
+    // The patterns of a `case` statement end with `)`, which the split reads as the end of a
+    // command. So the reading stops at `case`, and no pattern becomes a name.
+    if (program === 'case') {
       break;
     }
 
-    if (!COMMAND_WORD_PATTERN.test(program) || NO_PROGRAMS.has(program)) {
+    if (!KNOWN_PROGRAMS.has(program)) {
       continue;
     }
 

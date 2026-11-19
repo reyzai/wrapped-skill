@@ -24,13 +24,14 @@ node skills/wrapped/scripts/build-profile.mjs --output profile.json
 - The script prints the payload to stdout. `--output <path>` writes it to a file.
 - On a machine with no Claude Code and no Codex CLI history, the script prints an error, exits with code 1 and writes no payload.
 - The script reads each file line by line. It skips a line longer than 32 MiB.
-- The script holds one entry for each active day, at most 1000 names for each name list and one count for each word of the common word list. For a Claude Code project, it holds the paths of its transcripts. For a Claude Code session, it holds one entry for each assistant message and skill call, and one run of activity for each idle gap and each transcript file. For a Codex CLI thread, it holds one run of activity for each idle gap. It walks the Codex CLI session folders one folder at a time, so it never holds the paths of the whole history.
-- Skill and command names upload as the developer or the agent typed them. A name that does not match the schema pattern never uploads.
+- The script holds one entry for each active day, at most 1000 names for each name list and one count for each word of the common word list. For a Claude Code project, it holds the paths of its transcripts. For a Claude Code session, it holds one entry for each assistant message and each tool call, and one run of activity for each idle gap and each transcript file. For a Codex CLI thread, it holds one run of activity for each idle gap. It walks the Codex CLI session folders one folder at a time, so it never holds the paths of the whole history.
+- Skill and command names upload as the developer typed them. A name that does not match the schema pattern never uploads.
+- Shell command names and file names follow the rules in "Shell commands and edited files" below.
 - A model name uploads only when it starts with the prefix of a known vendor: `claude-` (Anthropic), or `gpt-`, `chatgpt-`, `codex-` or `o` and a digit, such as `o3` (OpenAI). Every other name, such as a custom deployment, counts under the one name `other`. The schema holds the same rule.
 
 ### What the numbers count
 
-Each agent has its own block in the payload: `claudeCode` and `codex`. The block is the mark of the agent, so each model, skill and command name belongs to the agent of its block.
+Each agent has its own block in the payload: `claudeCode` and `codex`. The block is the mark of the agent, so each model, skill, command, shell command and file name belongs to the agent of its block.
 
 - A block is in the payload when its agent has at least one record. The schema needs at least one block.
 - The top-level `activeDays` counts the local days with a prompt to any agent. A day with prompts to both agents counts once.
@@ -39,10 +40,11 @@ Each agent has its own block in the payload: `claudeCode` and `codex`. The block
 
 - Two sources feed the block. Each group of numbers carries the period of its source.
 - `history.jsonl` gives `prompts`, `activeDays`, `promptsByHour`, `commands`, `repeatedPrompts`, the `promptsWith…` counts and `topWords`. `promptHistoryPeriod` covers them.
-- The transcripts give `sessions`, `activeHours`, `longestSessionHours`, `tokens`, `skills`, `stops` and `agentPhrases`. `transcriptPeriod` covers them.
+- The transcripts give `sessions`, `activeHours`, `longestSessionHours`, `tokens`, `skills`, `models`, `shellCommands`, `editedFiles`, `stops` and `agentPhrases`. `transcriptPeriod` covers them.
 - A prompt is a typed line. A slash command with text after it counts as a command and as a prompt. A bare slash command, such as `/clear`, counts as a command only. Bash mode input (`!`) counts as neither.
-- A skill use is a Skill tool call or a slash command that starts a skill. A transcript shows a typed skill as a command record followed by a meta record that starts with `Base directory for this skill`.
-- A slash command whose name the transcripts show as a skill never counts as a command.
+- A skill use is a slash command that the developer typed and that starts a skill. A transcript shows it as a command record in the main thread, followed by a meta record that starts with `Base directory for this skill`.
+- A skill that the agent starts through its Skill tool does not count. Its meta record follows the tool result, not a command record. Before schema `1.5.0`, the script counted it too.
+- A slash command whose name the transcripts show as a skill, typed or started by the agent, never counts as a command.
 - A model use is one assistant message. The ranking holds the `model` of each message, counted once.
 - A repeated prompt is a prompt that repeats an earlier prompt word for word. Case and runs of white space do not count as a difference. The script remembers 100 000 distinct prompts, as hashes.
 - The `uses` of a repeated quote count the same prompts as `repeatedPrompts` does.
@@ -64,7 +66,7 @@ Each agent has its own block in the payload: `claudeCode` and `codex`. The block
 The Codex numbers have the Claude Code definitions. Only the records differ.
 
 - `history.jsonl` gives `prompts`, `activeDays` and `promptsByHour`. `promptHistoryPeriod` covers them. Each record holds `text` and `ts`, in seconds. The rules for a prompt are the Claude Code rules.
-- The session files, `sessions/YYYY/MM/DD/rollout-*.jsonl`, give `sessions`, `activeHours`, `longestSessionHours`, `tokens` and `models`. `transcriptPeriod` covers them.
+- The session files, `sessions/YYYY/MM/DD/rollout-*.jsonl`, give `sessions`, `activeHours`, `longestSessionHours`, `tokens`, `models`, `shellCommands` and `editedFiles`. `transcriptPeriod` covers them.
 - A session is a root thread with at least one model response of its own. A subagent thread, such as a spawned agent or a guardian review, has its own file. So has an internal thread, such as a memory consolidation. Its first `session_meta` record names a `subagent` or an `internal` source. Its tokens and models count, but it is no session of its own.
 - Sessions from the terminal, from the IDE extension and from `codex exec` all count. They share the `sessions/` folder.
 - A model response is a `token_count` record whose running total of the thread grew. Codex CLI sometimes writes the same total twice. The model of a response is the `model` of the last `turn_context` record before it.
@@ -77,11 +79,11 @@ The Codex numbers have the Claude Code definitions. Only the records differ.
 
 `schema/profile.schema.json` defines the payload. Its `$id` and the `schemaVersion` field hold the same version.
 
-- Each new field needs a new version in the `$id`, such as `1.1.0`. The quotes and the counts of stops, phrases and words came in `1.3.0`. The top words and the active hours came in `1.4.0`.
+- Each new field needs a new version in the `$id`, such as `1.1.0`. The quotes and the counts of stops, phrases and words came in `1.3.0`. The top words and the active hours came in `1.4.0`. The count of typed skills only, the shell commands and the edited files came in `1.5.0`.
 - A new field in a minor version is optional, so an older payload stays valid.
-- Until launch, our own site is the only reader. So a field that becomes optional, such as `claudeCode` in `1.2.0`, is a minor version. After launch, it needs a new major version.
+- Until launch, our own site is the only reader. So a field that becomes optional, such as `claudeCode` in `1.2.0`, is a minor version. So is a field that changes meaning, such as `skills` in `1.5.0`. After launch, each of them needs a new major version.
 - In the new schema, the `schemaVersion` `const` becomes an `enum` of every accepted version.
-- A field that changes meaning or goes away needs a new major version.
+- After launch, a field that changes meaning or goes away needs a new major version.
 
 ### How far back the history goes
 
@@ -104,9 +106,10 @@ On the same machine, the Codex CLI history held 91 MB of session files and went 
 #### Codex CLI
 
 - Commands. Codex CLI keeps typed slash commands in memory only, so `history.jsonl` holds none. The Codex block has no `commands`.
-- Skills. The session files mark no skill use that the model starts. An explicit `$skill` mention injects the skill text, but no real history has shown that record yet. The Codex block has no `skills`.
+- Skills. The agent loads a skill when it reads the `SKILL.md` file with a shell command, so the session files mark no skill use. A typed `$skill` mention is prompt text, and no record that marks a typed skill has been seen in real history yet. The Codex block has no `skills`.
 - Cache writes on a ChatGPT sign-in. Codex CLI writes `cache_write_input_tokens`, but the server reports it as 0 for ChatGPT accounts. Older versions of Codex CLI do not write the field at all. The script then reports 0 cache writes.
 - Prompts of `codex exec`. A non-interactive run writes no `history.jsonl` record. Its session still counts.
+- Commands and file changes in another record. The script reads the `item_completed` records of a command and a file change, as Codex CLI 0.163 to 0.169 write them. A version that writes its tool calls in another record gives no shell command and no edited file.
 - Archived sessions. Codex CLI moves an archived session to `archived_sessions/`, and the script does not read that folder.
 - Exact tokens of each response. Newer versions of Codex CLI also write a `token_usage_record` for each response. On the first machine we measured, the sum of those records was at most 1.3 % more than the last running total of a thread. The script reads only the running total, because each version of Codex CLI writes it.
 
@@ -223,6 +226,56 @@ The swear word list is English only, so the lists are English only too. A word i
 | A common word that is also the name of a person, a company or a project passes, such as `bill`, `apple` or `atlas`. The proper names of SCOWL up to size 50 match 304 words of the list, such as `branch`, `case` and `best`. | The consent text says that common words that are also names can upload. The list holds no word that is only a name. |
 | A word in a language other than English never counts. | None needed. The scene shows fewer words. |
 | A word of a path with a space in it, or a word in a code span, counts. | It is a common English word. |
+
+## Shell commands and edited files
+
+Each agent block holds `shellCommands` and `editedFiles`. Both come from the tool calls in the transcripts. The site shows each name, so a name must be safe to upload. When a cut is not safe, the script drops the record.
+
+- Claude Code: a `Bash` tool call gives commands, and an `Edit`, `MultiEdit` or `Write` tool call gives a file. A tool call that a forked subagent copies counts once, by its tool use id. The calls of a subagent count.
+- Codex CLI: an `item_completed` record with a `CommandExecution` item gives commands, and one with a `FileChange` item gives files. A command counts only when it is `[shell, "-lc", script]` or `[shell, "-c", script]`, with `bash`, `sh`, `zsh` or `dash` as the shell. A deleted file is no edit. A fork counts from the end of its copy of the parent, as its tokens do.
+
+### The command name
+
+`skills/wrapped/scripts/shell-commands.mjs` cuts each script into names.
+
+1. Split the script into commands at `&&`, `||`, `;`, `&`, a line break, `(` and `)`. Name each command of a list, such as `cd web && pnpm test`.
+2. Name only the first command of a pipeline, also when a line break follows the `|`. In `pnpm test | tail -20`, the `tail` is a filter.
+3. Never split inside quotes, backticks or a `$( )` inside double quotes, where quotes nest again. A quoted word keeps its quote marks, so it never passes the name pattern.
+4. Skip a heredoc body up to its delimiter line. A body with no delimiter line ends the script, so no line of a body becomes a command.
+5. Skip a comment, and an arithmetic `(( ))`. Keep a `( )` glued to a word in that word, such as an array `=(a b)`, a glob `@(a|b)` or a function definition `name()`. Only `$( )`, `<( )`, `>( )` and a `( )` that starts a command hold commands.
+6. Skip each environment value, such as `FOO=bar`, before the program.
+7. Skip a wrapper or a keyword that runs the next word: `sudo`, `time`, `nohup`, `env`, `nice`, `exec`, `command`, `if`, `then`, `else`, `elif`, `while`, `until`, `do` and `!`. When an option follows it, as in `sudo -u deploy`, drop the command. An option can carry a value, such as a user name.
+8. The program is the next word. It must be in the fixed list of well-known public programs in `shell-commands.mjs`: shells, common Unix tools, the runners, language tools, cloud CLIs, package managers and editors, about 250 names. Any other program drops: a project CLI such as `acme-cli`, a script such as `./scripts/deploy.sh`, a shell function, a shell keyword or builtin such as `cd` or `export`, a value, an IP address or a key.
+9. Stop at `case`. Its patterns end with `)`, so they would read as commands.
+10. For a runner, add the next word when it is in the runner's fixed list of subcommands, as in `pnpm test`, `git push` or `npm run`. Any other next word, such as a package script, a make target, a package or a git alias, is project text. Then the runner stands alone, as in `pnpm` or `make`.
+
+The runners are `brew`, `bun`, `bundle`, `cargo`, `deno`, `docker`, `dotnet`, `gh`, `git`, `go`, `kubectl`, `npm`, `pip`, `pip3`, `pnpm`, `terraform`, `tofu`, `turbo`, `uv` and `yarn`. `shell-commands.mjs` holds the subcommands of each. `npx`, `bunx` and `uvx` keep no next word, because it is a package name. The schema holds the shape of a name only: each word matches `[a-z0-9][a-z0-9._-]{0,31}`.
+
+### The file name
+
+`skills/wrapped/scripts/file-names.mjs` keeps the last part of the path, after the last slash or backslash.
+
+- The name must match `^[\w+[][\w.+[\]-]{0,99}$`. So a dotfile never uploads, such as `.env`, `.env.local`, `.npmrc`, `.netrc` or `.gitignore`. A name with a space never uploads either.
+- A name that looks like a secret file never uploads. The check runs on the name in lower case:
+  - a key or a keystore: `id_rsa*`, `id_dsa*`, `id_ecdsa*`, `id_ed25519*`, and `.pem`, `.key`, `.p8`, `.p12`, `.pfx`, `.jks`, `.keystore`, `.kdbx`, `.ppk`, `.ovpn`, `.gpg`, `.asc`, `.tfvars`, `.tfstate` and `.vars` files, such as `dev.vars`;
+  - an environment file: a name that ends with `.env`, holds `.env.` or starts with `env.`, such as `production.env`, `prod.env.local` or `env.production`;
+  - a name that holds `secret`, `credential`, `creds`, `password`, `passwd`, `private-key`, `api-key` or `service-account`, with or without the `-` or with a `_`;
+  - a name with the word `token` or `tokens` between separators, such as `token.json`. `tokenizer.ts` stays;
+  - `auth.json`, `oauth_creds.json`, a name that ends with `-key.json` or `_key.json`, `wp-config.php`, and a name that starts with `kubeconfig`;
+  - `npmrc`, `netrc`, `pypirc`, `pgpass` and `htpasswd`, also with a leading `_`, and `known_hosts` and `authorized_keys`;
+  - a token value: a key prefix such as `ghp_`, `gho_`, `github_pat_`, `sk-`, `xoxb-` or `AKIA`, or a run of 20 or more letters and digits with a digit in it.
+- The schema refuses the same secret names in any case, with a `not` pattern on `fileName`. It writes each letter as a class such as `[eE]`, because a JSON Schema pattern has no case-insensitive flag. The token value check runs in the script only.
+
+### Gaps of the shell commands and the edited files
+
+| Gap | Mitigation |
+| --- | --- |
+| A file name can name a project, a person or a company, such as `acme-pitch.md`. | The consent text says so. A file name holds no folder. A command name is always a known public program. |
+| A well-known program outside the list does not count. | The list holds about 250 common programs. A new entry is one word in `shell-commands.mjs`. |
+| A secret file with a name outside the list uploads its name, such as `prod.yaml`. Its content never uploads. | The list holds the common names of key, credential and environment files, and token values. |
+| A command after a heredoc with no delimiter line, or after a `case` statement, does not count. | None needed. The script prefers to drop. |
+| A long history can edit more than 1000 different files. The counter then ignores each new name. | The ranking shows the ten most used names. A name with many uses usually comes before the bound. |
+| The Codex CLI fork rule and the copy of a subagent thread count as the tokens do. A fork from an older Codex CLI counts its whole file. | The same gap holds for the tokens. |
 
 ## Upload the profile
 

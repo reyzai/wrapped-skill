@@ -27,6 +27,8 @@ Run no command and read no file before the developer answers. Show this text as 
 > - The number of days with a prompt to any agent.
 > - For each agent, the first and the last day of its history.
 > - The names of your ten most used Claude Code skills and slash commands, as you typed them, with their counts.
+> - For each agent, the ten shell commands it ran most, with their counts. A name is the program, or two words for a known tool, such as `pnpm test`. No path, argument, value or URL uploads.
+> - For each agent, the names of the ten files it edited most, with their counts. A file name uploads with no folder. A name that looks like a secret file, such as `.env` or `server.pem`, does not upload. A program or a file name can hold a project name.
 > - For each agent, the names of its ten most used models, with their counts. A model name uploads only when it starts with `claude-`, `gpt-`, `chatgpt-`, `codex-` or `o` and a digit. Every other model name uploads as `other`.
 > - For Claude Code, counts of repeated prompts, and of prompts that say "please", "thanks" or a swear word.
 > - For Claude Code, the ten words you typed most often in prompts, with their counts. A word uploads only when it is in a fixed list of about 11 000 common English words. Common words that are also names, such as "bill" or "atlas", can upload.
@@ -38,7 +40,7 @@ Run no command and read no file before the developer answers. Show this text as 
 >   - The script drops a candidate with a key shape, a password word, code or a paste.
 >   - This agent picks only quotes with no code and no names of people, places, companies, projects or addresses.
 >
-> Apart from the quotes and the common words, it uploads no prompt text, no code, no file path and no project name. The quotes reach the site before you see the story.
+> Apart from the quotes, the common words, the command names and the file names, it uploads no prompt text, no code, no file path and no project name. The quotes reach the site before you see the story.
 >
 > Anyone with the story link can see the story. No page lists stories.
 >

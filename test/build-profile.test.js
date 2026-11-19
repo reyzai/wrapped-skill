@@ -425,6 +425,76 @@ test('counts each run of a typed skill and no skill that the agent started', asy
   });
 });
 
+function toToolCalls(id, calls) {
+  return {
+    isSidechain: false,
+    message: {
+      content: calls.map(([toolId, name, input]) => ({
+        id: toolId,
+        input,
+        name,
+        type: 'tool_use',
+      })),
+      id,
+      model: 'claude-opus-4-5',
+      usage: { input_tokens: 1, output_tokens: 1 },
+    },
+    timestamp: '2026-10-01T10:00:00.000Z',
+    type: 'assistant',
+  };
+}
+
+test('ranks the shell commands and the edited files of the Claude Code tool calls', async (context) => {
+  const claudeConfigDir = await createTempDir(context);
+
+  const first = toToolCalls('msg-1', [
+    ['toolu_1', 'Bash', { command: 'cd /home/dev/shop && pnpm test 2>&1 | tail -20' }],
+    [
+      'toolu_2',
+      'Edit',
+      { file_path: '/home/dev/shop/src/cart.ts', new_string: 'a', old_string: 'b' },
+    ],
+    ['toolu_3', 'Write', { content: 'KEY=1', file_path: '/home/dev/shop/.env.local' }],
+  ]);
+
+  const second = toToolCalls('msg-2', [
+    ['toolu_4', 'Bash', { command: 'API_KEY=sk-live-123 ./scripts/deploy.sh acme' }],
+    ['toolu_5', 'Bash', { command: 'git add -A && git commit -m "fix: cart; acme launch"' }],
+    ['toolu_6', 'MultiEdit', { edits: [], file_path: String.raw`C:\Users\dev\shop\src\cart.ts` }],
+    ['toolu_7', 'Write', { content: 'x', file_path: '/home/dev/shop/certs/server.pem' }],
+    ['toolu_8', 'Read', { file_path: '/home/dev/shop/README.md' }],
+  ]);
+
+  await writeTranscript(claudeConfigDir, 'tools', [first, second, first]);
+
+  const { claudeCode } = await buildProfile(claudeConfigDir);
+
+  assert.deepEqual(claudeCode.shellCommands, {
+    distinctNames: 3,
+    top: [
+      { name: 'git add', uses: 1 },
+      { name: 'git commit', uses: 1 },
+      { name: 'pnpm test', uses: 1 },
+    ],
+    uses: 3,
+  });
+  assert.deepEqual(claudeCode.editedFiles, {
+    distinctNames: 1,
+    top: [{ name: 'cart.ts', uses: 2 }],
+    uses: 2,
+  });
+});
+
+test('counts a tool call that a forked subagent copies once', async () => {
+  const { claudeCode } = await buildProfile(`${FIXTURES}history`);
+
+  assert.deepEqual(claudeCode.shellCommands, {
+    distinctNames: 1,
+    top: [{ name: 'npm test', uses: 1 }],
+    uses: 1,
+  });
+});
+
 test('lists the commands the developer typed, without the skills', async () => {
   const { claudeCode } = await buildProfile(`${FIXTURES}history`);
 
@@ -779,6 +849,77 @@ test('counts the active time of a Codex CLI fork from the end of its copy', asyn
   const { codex } = await buildProfile(MISSING, codexHome);
 
   assert.equal(codex.activeHours, 0.3);
+});
+
+function toCodexItem(timestamp, item) {
+  return { payload: { item, type: 'item_completed' }, timestamp, type: 'event_msg' };
+}
+
+test('ranks the shell commands and the edited files of the Codex CLI items', async (context) => {
+  const codexHome = await createTempDir(context);
+  const run = (command) => ({ command, type: 'CommandExecution' });
+
+  await writeRollout(codexHome, 'thread', [
+    toCodexItem(
+      '2026-10-01T09:00:00Z',
+      run(['/usr/bin/bash', '-lc', 'cd /home/dev/shop && pnpm test']),
+    ),
+    toCodexItem('2026-10-01T09:01:00Z', run(['bash', '-lc', 'pnpm test -- cart'])),
+    toCodexItem('2026-10-01T09:02:00Z', run(['zsh', '-c', "rg -n 'acme' src | head"])),
+    toCodexItem('2026-10-01T09:03:00Z', run(['git', 'status'])),
+    toCodexItem('2026-10-01T09:04:00Z', {
+      changes: {
+        '/home/dev/shop/.env': { content: 'KEY=1', type: 'add' },
+        '/home/dev/shop/src/cart.ts': { type: 'update' },
+        '/home/dev/shop/src/old-cart.ts': { type: 'delete' },
+        '/home/dev/shop/src/total.ts': { content: 'x', type: 'add' },
+      },
+      type: 'FileChange',
+    }),
+  ]);
+
+  const { codex } = await buildProfile(MISSING, codexHome);
+
+  assert.deepEqual(codex.shellCommands, {
+    distinctNames: 2,
+    top: [
+      { name: 'pnpm test', uses: 2 },
+      { name: 'rg', uses: 1 },
+    ],
+    uses: 3,
+  });
+  assert.deepEqual(codex.editedFiles, {
+    distinctNames: 2,
+    top: [
+      { name: 'cart.ts', uses: 1 },
+      { name: 'total.ts', uses: 1 },
+    ],
+    uses: 2,
+  });
+});
+
+test('counts the Codex CLI items of a fork from the end of its copy', async (context) => {
+  const codexHome = await createTempDir(context);
+  const forkMeta = { forked_from_id: 'parent', id: 'fork', session_id: 'fork', source: 'cli' };
+  const runGit = (subcommand) => ({
+    command: ['bash', '-lc', `git ${subcommand}`],
+    type: 'CommandExecution',
+  });
+
+  await writeRollout(codexHome, 'fork', [
+    { payload: forkMeta, timestamp: '2026-10-01T09:05:00Z', type: 'session_meta' },
+    toCodexItem('2026-10-01T08:00:00Z', runGit('status')),
+    {
+      payload: { thread_id: 'fork', type: 'thread_settings_applied' },
+      timestamp: '2026-10-01T09:05:00Z',
+      type: 'event_msg',
+    },
+    toCodexItem('2026-10-01T09:06:00Z', runGit('push')),
+  ]);
+
+  const { codex } = await buildProfile(MISSING, codexHome);
+
+  assert.deepEqual(codex.shellCommands.top, [{ name: 'git push', uses: 1 }]);
 });
 
 test('ranks the Codex CLI models by their responses', async () => {

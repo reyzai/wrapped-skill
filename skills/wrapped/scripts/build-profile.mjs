@@ -4,6 +4,7 @@ import { homedir } from 'node:os';
 import { basename, dirname, join } from 'node:path';
 import { parseArgs, promisify } from 'node:util';
 
+import { FILE_NAME_PATTERN, toFileName } from './file-names.mjs';
 import { COMMAND_PATTERN, hashPrompt, isPrompt, parseRecord, readLines } from './history.mjs';
 import {
   describeSample,
@@ -13,6 +14,7 @@ import {
   SWEAR_WORD_PATTERN,
 } from './quotes.mjs';
 import { isControlCharacter } from './scrub-quote.mjs';
+import { listShellCommandNames, SHELL_COMMAND_PATTERN } from './shell-commands.mjs';
 import { readCountableWords, WordCounter } from './top-words.mjs';
 
 // The `$id` of `schema/profile.schema.json` holds the same version.
@@ -38,7 +40,8 @@ export const MAX_TOP_NAMES = 10;
 export const MODEL_VENDOR_PATTERN = /^(?:claude-|gpt-|chatgpt-|codex-|o[0-9])/u;
 export const OTHER_MODELS = 'other';
 
-// A counter ignores a new name past this bound. Real history held fewer than 30 names of a kind.
+// A counter ignores a new name past this bound. Real history held fewer than 30 skill, command or
+// model names, but a long history can edit more than 1000 files.
 const MAX_DISTINCT_NAMES = 1000;
 
 const HOURS_PER_DAY = 24;
@@ -88,11 +91,18 @@ const ZERO_TOKENS = Object.freeze({
   output: 0,
 });
 
+// The pattern of a counter is the schema pattern of its names. A name that does not match never
+// counts.
 class NameCounter {
+  #namePattern;
   #usesByName = new Map();
 
+  constructor(namePattern) {
+    this.#namePattern = namePattern;
+  }
+
   count(name) {
-    if (typeof name === 'string' && NAME_PATTERN.test(name)) {
+    if (typeof name === 'string' && this.#namePattern.test(name)) {
       this.#add(name, 1);
     }
   }
@@ -253,7 +263,7 @@ async function listEntries(directory) {
 // A slash command whose name the transcripts show as a skill, typed or started by the agent, is no
 // command.
 async function readClaudePromptHistory(claudeConfigDir, skillNames) {
-  const commands = new NameCounter();
+  const commands = new NameCounter(NAME_PATTERN);
   const promptTally = new PromptTally();
   const words = new WordCounter(await readCountableWords());
 
@@ -379,10 +389,39 @@ class SessionActivity {
   }
 }
 
+// Each agent names the shell commands it ran and the files it edited by the same rules.
+class ToolCallTally {
+  #shellCommands = new NameCounter(SHELL_COMMAND_PATTERN);
+  #editedFiles = new NameCounter(FILE_NAME_PATTERN);
+
+  countShellCommand(script) {
+    for (const name of listShellCommandNames(script)) {
+      this.#shellCommands.count(name);
+    }
+  }
+
+  countEditedFile(path) {
+    this.#editedFiles.count(toFileName(path));
+  }
+
+  merge(tally) {
+    this.#shellCommands.merge(tally.#shellCommands);
+    this.#editedFiles.merge(tally.#editedFiles);
+  }
+
+  toBlockFields() {
+    return {
+      shellCommands: this.#shellCommands.rank(),
+      editedFiles: this.#editedFiles.rank(),
+    };
+  }
+}
+
 // Each agent adds up its transcripts by the same rules. A transcript is one Claude Code session or
 // one Codex CLI thread.
 class TranscriptTally {
-  #models = new NameCounter();
+  #models = new NameCounter(NAME_PATTERN);
+  #toolCalls = new ToolCallTally();
   #range = new TimeRange();
   #sessions = 0;
   #tokens = ZERO_TOKENS;
@@ -393,6 +432,7 @@ class TranscriptTally {
     this.#sessions += Number(transcript.isSession);
     this.#tokens = addTokens(this.#tokens, transcript.tokens);
     this.#models.merge(transcript.models);
+    this.#toolCalls.merge(transcript.toolCalls);
     this.#range.merge(transcript.range);
 
     if (transcript.isSession) {
@@ -409,6 +449,7 @@ class TranscriptTally {
       longestSessionHours: this.#toHours(this.#longestSessionMs, MAX_SESSION_HOURS),
       tokens: this.#tokens,
       models: this.#models.rank(),
+      ...this.#toolCalls.toBlockFields(),
     };
   }
 
@@ -569,16 +610,30 @@ function isSkillText(record) {
   return isMainMeta && toText(record.message).startsWith(SKILL_TEXT_PREFIX);
 }
 
+const FILE_EDIT_TOOLS = new Set(['Edit', 'MultiEdit', 'Write']);
+
+function countClaudeToolCall(block, { calledSkills, toolCalls }) {
+  if (block.name === 'Bash') {
+    toolCalls.countShellCommand(block.input?.command);
+  } else if (FILE_EDIT_TOOLS.has(block.name)) {
+    toolCalls.countEditedFile(block.input?.file_path);
+  } else if (block.name === 'Skill') {
+    calledSkills.count(block.input?.skill);
+  }
+}
+
 async function readSession(transcripts) {
   // Claude Code writes one record for each content block of a message. A forked subagent copies
   // the records of its parent. Each copy repeats the message id with a usage snapshot. The last
   // snapshot holds the most output tokens.
-  // The maps and the sets hold one entry for each message and stop of one session. Thus they do not
-  // grow with the whole history.
+  // The maps and the sets hold one entry for each message, tool call and stop of one session. Thus
+  // they do not grow with the whole history.
   const usageByMessage = new Map();
-  const models = new NameCounter();
-  const skills = new NameCounter();
-  const calledSkills = new NameCounter();
+  const toolCallIds = new Set();
+  const models = new NameCounter(NAME_PATTERN);
+  const skills = new NameCounter(NAME_PATTERN);
+  const calledSkills = new NameCounter(NAME_PATTERN);
+  const toolCalls = new ToolCallTally();
   const range = new TimeRange();
   const activity = new SessionActivity();
   const stops = new StopCounter();
@@ -624,8 +679,12 @@ async function readSession(transcripts) {
       const blocks = Array.isArray(record.message.content) ? record.message.content : [];
 
       for (const block of blocks) {
-        if (block?.type === 'tool_use' && block.name === 'Skill') {
-          calledSkills.count(block.input?.skill);
+        const isNewToolCall =
+          block?.type === 'tool_use' && typeof block.id === 'string' && !toolCallIds.has(block.id);
+
+        if (isNewToolCall) {
+          toolCallIds.add(block.id);
+          countClaudeToolCall(block, { calledSkills, toolCalls });
         }
       }
     }
@@ -641,6 +700,7 @@ async function readSession(transcripts) {
     skills,
     stops,
     tokens: [...usageByMessage.values()].reduce(addTokens, ZERO_TOKENS),
+    toolCalls,
   };
 }
 
@@ -680,8 +740,8 @@ async function listSessionTranscripts(projectDir) {
 
 async function readTranscripts(claudeConfigDir) {
   const projectsDir = join(claudeConfigDir, 'projects');
-  const skills = new NameCounter();
-  const skillNames = new NameCounter();
+  const skills = new NameCounter(NAME_PATTERN);
+  const skillNames = new NameCounter(NAME_PATTERN);
   const transcriptTally = new TranscriptTally();
   const stops = new StopCounter();
   const agentPhrases = new AgentPhraseCounter();
@@ -742,7 +802,7 @@ function toCodexTokens(usage) {
 // On a context overflow, Codex CLI writes a context fill: a total of the context window with no
 // input and no output. The running total then restarts from that fill.
 class ThreadTokens {
-  #models = new NameCounter();
+  #models = new NameCounter(NAME_PATTERN);
   #closedTokens = ZERO_TOKENS;
   #startTokens = ZERO_TOKENS;
   #lastTokens = ZERO_TOKENS;
@@ -799,12 +859,44 @@ class ThreadTokens {
   }
 }
 
+const CODEX_SHELLS = new Set(['bash', 'dash', 'sh', 'zsh']);
+
+// Codex CLI runs each command as `[shell, '-lc', script]`. Any other form gives no command.
+function toCodexShellScript(command) {
+  if (!Array.isArray(command) || command.length !== 3) {
+    return undefined;
+  }
+
+  const [shell, flag, script] = command;
+  const isShellScript =
+    typeof shell === 'string' && CODEX_SHELLS.has(basename(shell)) && ['-c', '-lc'].includes(flag);
+
+  return isShellScript ? script : undefined;
+}
+
+// A deleted file is no edit.
+function countCodexItem(item, toolCalls) {
+  if (item?.type === 'CommandExecution') {
+    toolCalls.countShellCommand(toCodexShellScript(item.command));
+  }
+
+  const changes = item?.type === 'FileChange' ? Object.entries(item.changes ?? {}) : [];
+
+  for (const [path, change] of changes) {
+    if (change?.type !== 'delete') {
+      toolCalls.countEditedFile(path);
+    }
+  }
+}
+
 // Each thread has its own rollout file. A fork copies the records of its parent first, and a
 // `thread_settings_applied` record with its own thread id ends the copy. An older Codex CLI writes
 // no such record, so a fork without one counts the token counts of the whole file.
 async function readRollout(rollout) {
   const fileTokens = new ThreadTokens();
   const forkTokens = new ThreadTokens();
+  const fileToolCalls = new ToolCallTally();
+  const forkToolCalls = new ToolCallTally();
   const range = new TimeRange();
   let activity = new SessionActivity();
   let threadMeta;
@@ -847,6 +939,14 @@ async function readRollout(rollout) {
         forkTokens.addTokenCount(payload.info, model);
       }
     }
+
+    if (record?.type === 'event_msg' && payload?.type === 'item_completed') {
+      countCodexItem(payload.item, fileToolCalls);
+
+      if (hasForkEnd) {
+        countCodexItem(payload.item, forkToolCalls);
+      }
+    }
   }
 
   const threadTokens = hasForkEnd ? forkTokens : fileTokens;
@@ -862,6 +962,7 @@ async function readRollout(rollout) {
     models: threadTokens.models,
     range,
     tokens: threadTokens.tokens,
+    toolCalls: hasForkEnd ? forkToolCalls : fileToolCalls,
   };
 }
 

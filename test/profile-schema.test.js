@@ -14,8 +14,10 @@ import {
   OTHER_MODELS,
   SCHEMA_VERSION,
 } from '../skills/wrapped/scripts/build-profile.mjs';
+import { FILE_NAME_PATTERN } from '../skills/wrapped/scripts/file-names.mjs';
 import { MAX_PICKED_QUOTES } from '../skills/wrapped/scripts/quotes.mjs';
 import { MAX_QUOTE_LENGTH, QUOTE_PATTERN } from '../skills/wrapped/scripts/scrub-quote.mjs';
+import { SHELL_COMMAND_PATTERN } from '../skills/wrapped/scripts/shell-commands.mjs';
 import {
   MAX_TOP_WORDS,
   MAX_WORD_LENGTH,
@@ -43,6 +45,23 @@ const PROFILE = {
     skills: { distinctNames: 1, top: [{ name: 'anthropic-skills:docx', uses: 3 }], uses: 3 },
     tokens: { cacheCreationInput: 450, cacheReadInput: 6900, input: 118, output: 300 },
     transcriptPeriod: { end: '2026-10-02', start: '2026-10-01' },
+    shellCommands: {
+      distinctNames: 2,
+      top: [
+        { name: 'pnpm test', uses: 4 },
+        { name: 'python3.12', uses: 1 },
+      ],
+      uses: 5,
+    },
+    editedFiles: {
+      distinctNames: 3,
+      top: [
+        { name: 'cart.ts', uses: 3 },
+        { name: '+page.svelte', uses: 1 },
+        { name: '[slug].tsx', uses: 1 },
+      ],
+      uses: 5,
+    },
     repeatedPrompts: 1,
     promptsWithPlease: 1,
     promptsWithThanks: 0,
@@ -69,6 +88,8 @@ const PROFILE = {
     longestSessionHours: 0.7,
     tokens: { cacheCreationInput: 0, cacheReadInput: 2100, input: 1500, output: 180 },
     transcriptPeriod: { end: '2026-10-03', start: '2026-10-01' },
+    shellCommands: { distinctNames: 1, top: [{ name: 'git status', uses: 2 }], uses: 2 },
+    editedFiles: { distinctNames: 1, top: [{ name: 'README.md', uses: 1 }], uses: 1 },
   },
   ownerName: 'Ada Lovelace',
   schemaVersion: '1.5.0',
@@ -86,6 +107,8 @@ const FIELDS_ADDED_IN_1_3_0 = [
 
 const FIELDS_ADDED_IN_1_4_0 = ['topWords', 'activeHours', 'longestSessionHours'];
 
+const FIELDS_ADDED_IN_1_5_0 = ['shellCommands', 'editedFiles'];
+
 function withoutFields(block, fields) {
   return Object.fromEntries(Object.entries(block).filter(([field]) => !fields.includes(field)));
 }
@@ -98,6 +121,18 @@ function withTopWords(topWords) {
   return { ...PROFILE, claudeCode: { ...PROFILE.claudeCode, topWords } };
 }
 
+function withShellCommandName(name) {
+  const shellCommands = { distinctNames: 1, top: [{ name, uses: 1 }], uses: 1 };
+
+  return { ...PROFILE, codex: { ...PROFILE.codex, shellCommands } };
+}
+
+function withEditedFileName(name) {
+  const editedFiles = { distinctNames: 1, top: [{ name, uses: 1 }], uses: 1 };
+
+  return { ...PROFILE, claudeCode: { ...PROFILE.claudeCode, editedFiles } };
+}
+
 function withSkillName(name) {
   const skills = { distinctNames: 1, top: [{ name, uses: 1 }], uses: 1 };
 
@@ -108,13 +143,64 @@ test('accepts a complete profile', () => {
   assert.ok(validate(PROFILE), JSON.stringify(validate.errors));
 });
 
-test('accepts a 1.4.0 profile, whose skills also hold the skills that the agent started', () => {
-  assert.ok(validate({ ...PROFILE, schemaVersion: '1.4.0' }), JSON.stringify(validate.errors));
+test('accepts a 1.4.0 profile with no shell commands and no edited files', () => {
+  const claudeCode = withoutFields(PROFILE.claudeCode, FIELDS_ADDED_IN_1_5_0);
+  const codex = withoutFields(PROFILE.codex, FIELDS_ADDED_IN_1_5_0);
+
+  assert.ok(
+    validate({ ...PROFILE, claudeCode, codex, schemaVersion: '1.4.0' }),
+    JSON.stringify(validate.errors),
+  );
+});
+
+test('refuses a shell command name with a path, an argument, a value or a third word', () => {
+  const names = [
+    './run.sh',
+    '/usr/bin/env',
+    'pnpm test src/cart.ts',
+    'FOO=bar',
+    'acme:deploy',
+    'https://acme.dev',
+    'Pnpm test',
+    'pnpm  test',
+    'pnpm --filter',
+    'a'.repeat(33),
+    '',
+  ];
+
+  for (const name of names) {
+    assert.equal(validate(withShellCommandName(name)), false, name);
+  }
+});
+
+test('refuses an edited file name with a folder, a leading dot or a space', () => {
+  for (const name of ['src/cart.ts', String.raw`src\cart.ts`, '.env', 'acme plan.md', '']) {
+    assert.equal(validate(withEditedFileName(name)), false, name);
+  }
+});
+
+test('refuses more shell commands or edited files than the cap', () => {
+  const top = Array.from({ length: MAX_TOP_NAMES + 1 }, (_, index) => ({
+    name: `tool${index}`,
+    uses: 1,
+  }));
+
+  const ranking = { distinctNames: top.length, top, uses: top.length };
+
+  assert.equal(
+    validate({ ...PROFILE, codex: { ...PROFILE.codex, shellCommands: ranking } }),
+    false,
+  );
+  assert.equal(validate({ ...PROFILE, codex: { ...PROFILE.codex, editedFiles: ranking } }), false);
 });
 
 test('accepts a 1.3.0 profile with no top words and no active hours', () => {
-  const claudeCode = withoutFields(PROFILE.claudeCode, FIELDS_ADDED_IN_1_4_0);
-  const codex = withoutFields(PROFILE.codex, FIELDS_ADDED_IN_1_4_0);
+  const claudeCode = withoutFields(PROFILE.claudeCode, [
+    ...FIELDS_ADDED_IN_1_4_0,
+    ...FIELDS_ADDED_IN_1_5_0,
+  ]);
+
+  const codex = withoutFields(PROFILE.codex, [...FIELDS_ADDED_IN_1_4_0, ...FIELDS_ADDED_IN_1_5_0]);
 
   assert.ok(
     validate({ ...PROFILE, claudeCode, codex, schemaVersion: '1.3.0' }),
@@ -159,9 +245,10 @@ test('accepts a 1.2.0 profile with no counts and no quotes of 1.3.0', () => {
   const claudeCode = withoutFields(PROFILE.claudeCode, [
     ...FIELDS_ADDED_IN_1_3_0,
     ...FIELDS_ADDED_IN_1_4_0,
+    ...FIELDS_ADDED_IN_1_5_0,
   ]);
 
-  const codex = withoutFields(PROFILE.codex, FIELDS_ADDED_IN_1_4_0);
+  const codex = withoutFields(PROFILE.codex, [...FIELDS_ADDED_IN_1_4_0, ...FIELDS_ADDED_IN_1_5_0]);
 
   assert.ok(
     validate({ ...PROFILE, claudeCode, codex, schemaVersion: '1.2.0' }),
@@ -227,6 +314,7 @@ test('accepts a 1.0.0 profile with no owner name', () => {
     'models',
     ...FIELDS_ADDED_IN_1_3_0,
     ...FIELDS_ADDED_IN_1_4_0,
+    ...FIELDS_ADDED_IN_1_5_0,
   ]);
 
   assert.ok(
@@ -315,4 +403,8 @@ test('agrees with the script on the version, the name pattern and the caps', () 
   assert.equal(SCHEMA.$defs.word.pattern, WORD_PATTERN.source);
   assert.equal(SCHEMA.$defs.activeHours.maximum, MAX_ACTIVE_HOURS);
   assert.equal(SCHEMA.$defs.longestSessionHours.maximum, MAX_SESSION_HOURS);
+  assert.equal(SCHEMA.$defs.shellCommand.pattern, SHELL_COMMAND_PATTERN.source);
+  assert.equal(SCHEMA.$defs.fileName.pattern, FILE_NAME_PATTERN.source);
+  assert.equal(SCHEMA.$defs.shellCommands.properties.top.maxItems, MAX_TOP_NAMES);
+  assert.equal(SCHEMA.$defs.editedFiles.properties.top.maxItems, MAX_TOP_NAMES);
 });

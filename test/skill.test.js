@@ -21,3 +21,11 @@ test('the consent text names each history that the script reads', async () => {
     assert.ok(consent.includes(history), history);
   }
 });
+
+test('the consent text names the shell commands and the edited files', async () => {
+  const skill = await readFile(new URL('../skills/wrapped/SKILL.md', import.meta.url), 'utf8');
+  const consent = skill.slice(skill.indexOf('## 1.'), skill.indexOf('## 2.'));
+
+  assert.match(consent, /ten shell commands it ran most/);
+  assert.match(consent, /ten files it edited most/);
+});

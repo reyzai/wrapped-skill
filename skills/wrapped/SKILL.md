@@ -44,6 +44,8 @@ Run no command and read no file before the developer answers. Show this text as 
 >
 > Anyone with the story link can see the story. No page lists stories.
 >
+> Your story stays until you ask for its deletion. Read what we store and how to ask for deletion: https://wrapped.reyz.ai/privacy
+>
 > Do you want to go on? (yes/no)
 
 Then stop and wait for the answer.

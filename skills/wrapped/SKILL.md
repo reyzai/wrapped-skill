@@ -98,5 +98,6 @@ node <this skill folder>/scripts/build-profile.mjs --upload
 
 - When the script succeeds, show its two output lines as written: the story link and the owner name.
 - A second run on the same machine updates the story at the same link.
+- When we delete a story on its owner's request, the next run shares a new story at a new link.
 - When the script fails, show its error line. Do not retry.
 - When the script finds no Claude Code and no Codex CLI history, it uploads nothing. Show its error line, say that nothing was uploaded, and stop. Do not upload by another way.

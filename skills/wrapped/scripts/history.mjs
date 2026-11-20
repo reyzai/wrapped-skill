@@ -8,6 +8,7 @@ const NEWLINE = 0x0a;
 
 export const COMMAND_PATTERN = /^\/([A-Za-z0-9][\w.:-]*)(?:\s+([\s\S]*))?$/u;
 const BASH_MODE_PREFIX = '!';
+const EXIT_COMMAND_PATTERN = /^\s*(?:exit|quit)\s*$/iu;
 
 export async function* readLines(path) {
   let pieces = [];
@@ -67,12 +68,12 @@ export function collapseWhitespace(text) {
 }
 
 // A prompt is a typed line. A slash command with text after it is a prompt too. A bare slash
-// command and bash mode input are not.
+// command, bash mode input and a bare `exit` or `quit`, which ends the CLI, are not.
 export function isPrompt(text) {
   const command = COMMAND_PATTERN.exec(text);
   const isBareCommand = command !== null && (command[2] ?? '').trim() === '';
 
-  return !isBareCommand && !text.startsWith(BASH_MODE_PREFIX);
+  return !isBareCommand && !text.startsWith(BASH_MODE_PREFIX) && !EXIT_COMMAND_PATTERN.test(text);
 }
 
 // Case and runs of white space do not make two prompts different. The hash keeps 44 characters for

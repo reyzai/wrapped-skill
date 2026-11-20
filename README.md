@@ -41,7 +41,7 @@ Each agent has its own block in the payload: `claudeCode` and `codex`. The block
 - Two sources feed the block. Each group of numbers carries the period of its source.
 - `history.jsonl` gives `prompts`, `activeDays`, `promptsByHour`, `commands`, `repeatedPrompts`, the `promptsWith…` counts and `topWords`. `promptHistoryPeriod` covers them.
 - The transcripts give `sessions`, `activeHours`, `longestSessionHours`, `tokens`, `skills`, `models`, `shellCommands`, `editedFiles`, `stops` and `agentPhrases`. `transcriptPeriod` covers them.
-- A prompt is a typed line. A slash command with text after it counts as a command and as a prompt. A bare slash command, such as `/clear`, counts as a command only. Bash mode input (`!`) counts as neither.
+- A prompt is a typed line. A slash command with text after it counts as a command and as a prompt. A bare slash command, such as `/clear`, counts as a command only. Bash mode input (`!`) and a bare `exit` or `quit`, in any case, count as neither.
 - A skill use is a slash command that the developer typed and that starts a skill. A transcript shows it as a command record in the main thread, followed by a meta record that starts with `Base directory for this skill`.
 - A skill that the agent starts through its Skill tool does not count. Its meta record follows the tool result, not a command record. Before schema `1.5.0`, the script counted it too.
 - A slash command whose name the transcripts show as a skill, typed or started by the agent, never counts as a command.
@@ -132,7 +132,7 @@ node skills/wrapped/scripts/build-profile.mjs --upload --pick 2,5,11
 - A pick whose text is not in the new sample does not upload. The script names it on stderr.
 - `--pick` takes numbers only. The script refuses a number past the sample, a number picked twice and more than 5 quotes of a kind.
 - A frustrated prompt holds a swear word, a run of `!` or `?`, or at least four capital letters and no lower-case letter.
-- A candidate is a typed prompt. A slash command, bash mode input and a prompt with pasted contents never become a candidate.
+- A candidate is a typed prompt. A slash command, bash mode input, a bare `exit` or `quit` and a prompt with pasted contents never become a candidate.
 
 ### The scrub
 
@@ -197,7 +197,7 @@ Each agent block holds `activeHours` and `longestSessionHours`. Both come from t
 
 `skills/wrapped/scripts/top-words.mjs` counts the words of each Claude Code prompt in `history.jsonl`. The Codex CLI block has no top words yet.
 
-1. Skip a bare slash command and bash mode input, as the prompt count does.
+1. Skip a bare slash command, bash mode input and a bare `exit` or `quit`, as the prompt count does.
 2. Skip each paste marker, such as `[Pasted text #1 +10 lines]` or `[Image #2]`.
 3. Split the rest at white space. Apply NFKC and lower case to each token. Remove the opening punctuation before it and the closing punctuation after it, but not a slash, a backslash or an `@`.
 4. Count the token only when it is a countable word. A slash command name, a path, a URL or an email never is, because the slash or the `@` stays in the token.

@@ -408,7 +408,7 @@
         },
         "prompts": {
           "$ref": "#/$defs/count",
-          "description": "Typed prompts. A slash command with text after it is a prompt too. A bare slash command and bash mode input are not prompts."
+          "description": "Typed prompts. A slash command with text after it is a prompt too. A bare slash command, bash mode input and a bare exit or quit are not prompts."
         },
         "activeDays": {
           "$ref": "#/$defs/count",
@@ -506,7 +506,7 @@
         },
         "prompts": {
           "$ref": "#/$defs/count",
-          "description": "Typed prompts. A slash command with text after it is a prompt too. A bare slash command and bash mode input are not prompts."
+          "description": "Typed prompts. A slash command with text after it is a prompt too. A bare slash command, bash mode input and a bare exit or quit are not prompts."
         },
         "activeDays": {
           "$ref": "#/$defs/count",

@@ -115,6 +115,17 @@ test('counts a slash command with text after it as a prompt too', async (context
   ]);
 });
 
+test('counts no bare exit or quit as a prompt', async (context) => {
+  const claudeConfigDir = await createTempDir(context);
+
+  await writePromptHistory(claudeConfigDir, ['exit', 'EXIT', '  quit\t', 'Quit', 'exit the loop']);
+
+  const { claudeCode } = await buildProfile(claudeConfigDir);
+
+  assert.equal(claudeCode.prompts, 1);
+  assert.equal(claudeCode.repeatedPrompts, 0);
+});
+
 test('counts repeated prompts and prompts that say please, thanks or a swear word', async (context) => {
   const claudeConfigDir = await createTempDir(context);
 

@@ -178,8 +178,8 @@ class TimeRange {
   }
 }
 
-// Each agent counts its prompts by the same rules. A bare slash command and bash mode input are
-// not prompts.
+// Each agent counts its prompts by the same rules. A bare slash command, bash mode input and a
+// bare `exit` or `quit` are not prompts.
 class PromptTally {
   // One entry for each local day with a prompt.
   #days = new Set();

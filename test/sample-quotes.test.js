@@ -85,6 +85,12 @@ test('keeps a harmless prompt as typed', async (context) => {
   assert.equal(stdout, 'Repeated prompts:\n1. (typed 2 times) Make the tests green\n');
 });
 
+test('shows no bare exit as a repeated prompt', async (context) => {
+  const { stdout } = await sampleTwiceTyped(context, 'exit');
+
+  assert.equal(stdout, 'No candidate quotes.\n');
+});
+
 test('samples a long shouted prompt that ends in lower case in time', async (context) => {
   const machine = await createMachine(context);
 

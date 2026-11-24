@@ -29,3 +29,11 @@ test('the consent text names the shell commands and the edited files', async () 
   assert.match(consent, /ten shell commands it ran most/);
   assert.match(consent, /ten files it edited most/);
 });
+
+test('the skill talks in the language of the request and keeps the quotes as typed', async () => {
+  const skill = await readFile(new URL('../skills/wrapped/SKILL.md', import.meta.url), 'utf8');
+  const language = skill.slice(skill.indexOf('## Language'), skill.indexOf('## 1.'));
+
+  assert.match(language, /language of the request that started this skill/);
+  assert.match(language, /Never translate a candidate quote/);
+});

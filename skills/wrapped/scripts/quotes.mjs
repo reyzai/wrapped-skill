@@ -1,6 +1,7 @@
 import { join } from 'node:path';
 
 import { COMMAND_PATTERN, hashPrompt, isPrompt, parseRecord, readLines } from './history.mjs';
+import { hasSwearWord } from './phrases.mjs';
 import { scrubQuote } from './scrub-quote.mjs';
 
 // The schema holds the same cap.
@@ -12,11 +13,6 @@ const MAX_SAMPLED_QUOTES = 10;
 // The pool keeps one entry for each distinct prompt. It ignores a new prompt past this bound.
 const MAX_POOLED_PROMPTS = 100_000;
 
-// George Carlin's seven words (1972), as the appendix to FCC v. Pacifica Foundation (1978) lists
-// them, with their common inflections, and a few more frustration words.
-export const SWEAR_WORD_PATTERN =
-  /\b(?:shit(?:s|ty)?|piss(?:ed)?|(?:mother)?fuck(?:s|ed|er|ers|in|ing)?|cunts?|cocksuckers?|tits?|bullshit|crap(?:py)?|damn(?:ed|it)?|wtf|ffs|stfu)\b/iu;
-
 const FRUSTRATED_PUNCTUATION_PATTERN = /[!?]{2,}/u;
 const MIN_SHOUTED_CAPITALS = 4;
 
@@ -26,9 +22,7 @@ function isFrustrated(prompt) {
   const isShouted =
     !/\p{Ll}/u.test(prompt) && (prompt.match(/\p{Lu}/gu) ?? []).length >= MIN_SHOUTED_CAPITALS;
 
-  return (
-    SWEAR_WORD_PATTERN.test(prompt) || FRUSTRATED_PUNCTUATION_PATTERN.test(prompt) || isShouted
-  );
+  return hasSwearWord(prompt) || FRUSTRATED_PUNCTUATION_PATTERN.test(prompt) || isShouted;
 }
 
 // Reads the Claude Code prompt history only. Counts each prompt as `repeatedPrompts` counts it. A

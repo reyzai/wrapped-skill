@@ -46,8 +46,9 @@ const GITLEAKS_KEY_PATTERNS = [
 
 // A prompt that matches one of these is not safe to quote, even with masks.
 const UNSAFE_PROMPT_PATTERNS = [
-  // A password word, in any form and in a few languages, with or without a value after it.
-  /(?<![\p{L}\p{N}])(?:pass(?:word|wd|phrase)?(?:s|es|ed|ing)?|pw[ds]?|secrets?|tokens?|api[\s_-]?keys?|otps?|pins?|credentials?|creds|passw[oö]rt(?:e|er)?|şifre\p{L}*|contraseñas?|mots? de passe)(?![\p{L}\p{N}])/iu,
+  // A password word, in any form, with or without a value after it. The words cover each language of
+  // the Reyz landing page, and Spanish. A word for a key, such as `chiave`, drops too.
+  /(?<![\p{L}\p{N}])(?:pass(?:word|wd|phrase)?(?:s|es|ed|ing)?|pw[ds]?|secrets?|tokens?|api[\s_-]?keys?|otps?|pins?|credentials?|creds|passw[oö]rt(?:e|er)?|kennw[oö]rt\p{L}*|zugangsdaten|geheimnis\p{L}*|mdp|mots? de passe|identifiants?|cl[ée]s?|clefs?|parola\p{L}*|credenziali|chiav[ei]|segret[oi]|senhas?|palavras?[\s-]passe|credenciais|chaves?|segredos?|şifre\p{L}*|sifre\p{L}*|anahtar\p{L}*|gizli|contraseñas?|claves?)(?![\p{L}\p{N}])/iu,
   // The key words of the gitleaks `generic-api-key` rule, with a value after them.
   /(?:access|auth|api|credential|creds|key|passw(?:or)?d|pwd|secret|token)[\w.-]{0,20}\s*(?:=|:|=>)\s*\S{4,}/iu,
   /\bbearer\s+\S{8,}/iu,
@@ -87,6 +88,11 @@ const MIN_MIXED_TOKEN_LENGTH = 6;
 const MIN_SYMBOL_TOKEN_LENGTH = 16;
 const MIN_ANY_TOKEN_LENGTH = 20;
 const HEX_RUN_PATTERN = /[\da-f]{16,}/iu;
+
+// A name that the script uploads as typed, such as a command or a file name, must not hold a key.
+export function hasKeyShape(text) {
+  return GITLEAKS_KEY_PATTERNS.some((pattern) => pattern.test(text)) || HEX_RUN_PATTERN.test(text);
+}
 
 // The schema refuses these characters in the owner name and in a quote.
 export function isControlCharacter(character) {

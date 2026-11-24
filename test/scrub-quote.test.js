@@ -241,3 +241,20 @@ test('scrubs a prompt just under the raw bound in time', () => {
 
   assert.ok(elapsedMs < 200, `${elapsedMs} ms`);
 });
+
+test('the scrub drops a password word in each language of the landing page', () => {
+  const prompts = [
+    'my password is hunter',
+    'şifrem hunter',
+    'parolam hunter',
+    'mein Kennwort ist hunter',
+    'mon mdp est hunter',
+    'la mia chiave è hunter',
+    'minha senha é hunter',
+    'mi clave es hunter',
+  ];
+
+  for (const prompt of prompts) {
+    assert.equal(scrubQuote(prompt), undefined, prompt);
+  }
+});

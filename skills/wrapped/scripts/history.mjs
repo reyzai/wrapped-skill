@@ -9,6 +9,19 @@ const NEWLINE = 0x0a;
 export const COMMAND_PATTERN = /^\/([A-Za-z0-9][\w.:-]*)(?:\s+([\s\S]*))?$/u;
 const BASH_MODE_PREFIX = '!';
 const EXIT_COMMAND_PATTERN = /^\s*(?:exit|quit)\s*$/iu;
+const BYTE_ORDER_MARK = '\uFEFF';
+
+// A record time outside the years 2000 to 9998 shows no valid day, so the site would refuse the
+// profile. The end leaves a day of margin, because a time zone can move a day into the next year.
+const FIRST_USABLE_TIME = Date.UTC(2000, 0, 1);
+const END_OF_USABLE_TIME = Date.UTC(9999, 0, 1);
+
+// A reader skips a file or a folder that it cannot open, so one bad entry never stops the run.
+export const SKIPPED_READ_ERRORS = new Set(['EACCES', 'EISDIR', 'ENOENT', 'ENOTDIR', 'EPERM']);
+
+export function isUsableTime(time) {
+  return Number.isFinite(time) && time >= FIRST_USABLE_TIME && time < END_OF_USABLE_TIME;
+}
 
 export async function* readLines(path) {
   let pieces = [];
@@ -43,7 +56,7 @@ export async function* readLines(path) {
       }
     }
   } catch (error) {
-    if (error.code === 'ENOENT') {
+    if (SKIPPED_READ_ERRORS.has(error.code)) {
       return;
     }
 
@@ -57,7 +70,7 @@ export async function* readLines(path) {
 
 export function parseRecord(line) {
   try {
-    return JSON.parse(line);
+    return JSON.parse(line.startsWith(BYTE_ORDER_MARK) ? line.slice(1) : line);
   } catch {
     return undefined;
   }

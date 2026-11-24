@@ -106,3 +106,42 @@ test('keeps a name that only holds a secret word inside another word', () => {
     assert.equal(toFileName(`src/${name}`), name);
   }
 });
+
+test('drops a file name with a key prefix, a key file name, an IP address or a host', () => {
+  const names = [
+    'sk_live_abc123.txt',
+    'glpat-abcd.txt',
+    'hf_abcdefghijklmnop.txt',
+    'npm_abcdef1234.txt',
+    'accessKeys.csv',
+    'rootkey.csv',
+    'private.der',
+    'wallet.dat',
+    'login.keychain-db',
+    'acme-firebase-adminsdk-x1y2z.json',
+    '10.0.0.5.conf',
+    'db.prod.acme-internal.com.conf',
+  ];
+
+  for (const name of names) {
+    assert.equal(toFileName(name), undefined, name);
+  }
+});
+
+test('keeps a file name with several dots', () => {
+  for (const name of ['vite.config.ts', 'settings.local.json', 'user.service.spec.ts']) {
+    assert.equal(toFileName(name), name);
+  }
+});
+
+test('keeps a file name that only looks like a key prefix', () => {
+  for (const name of [
+    'socket.io.js',
+    'ASIAN.md',
+    'KeychainService.swift',
+    'hf_hub.py',
+    'npm_debug.log',
+  ]) {
+    assert.equal(toFileName(name), name);
+  }
+});

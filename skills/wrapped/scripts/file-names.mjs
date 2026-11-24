@@ -21,10 +21,29 @@ export const SECRET_FILE_NAME_PATTERN = new RegExp(
   'u',
 );
 
-// A name that holds a token value: a known key prefix, or a run of 20 or more letters and digits
-// with a digit in it. A long word of letters only, such as `internationalization`, stays.
-const TOKEN_VALUE_PATTERN =
-  /(?:^|[._-])(?:gh[pousr]_|github_pat_|sk-|xox[a-z]-|akia)|(?<![a-z0-9])(?=[a-z0-9]*\d)[a-z0-9]{20,}/u;
+// A name that holds a token value: a known key prefix after the start or a separator, or a run of
+// 20 or more letters and digits with a digit in it. A long word of letters only, such as
+// `internationalization`, stays. A short prefix, such as `hf_`, needs a key-length run after it, so
+// `hf_hub.py` and `npm_debug.log` stay.
+const TOKEN_VALUE_PATTERN = new RegExp(
+  [
+    String.raw`(?:^|[._-])(?:gh[pousr]_|github_pat_|glpat-|[rs]k_(?:live|test|prod)_|sk-|xox[a-z]-|akia)`,
+    String.raw`(?:^|[._-])(?:hf|npm|pypi|do[opr]_v1)_[a-z0-9]{10,}`,
+    String.raw`(?<![a-z0-9])(?=[a-z0-9]*\d)[a-z0-9]{20,}`,
+  ].join('|'),
+  'u',
+);
+
+// More names of secret files, and names that hold an IP address or a host. The schema does not
+// refuse these, so the check runs in the script only.
+const KEY_STORE_OR_HOST_NAME_PATTERN = new RegExp(
+  [
+    String.raw`\.der(?:\.|$)|^(?:accesskeys|rootkey)|adminsdk|^wallet\.dat$|\.keychain`,
+    String.raw`(?<![\d.])\d{1,3}(?:\.\d{1,3}){3}(?![\d])`,
+    String.raw`\.(?:com|net|org|internal|corp|lan)\.`,
+  ].join('|'),
+  'u',
+);
 
 // `win32.basename` cuts at a slash and at a backslash, so a path from Windows loses its folder too.
 export function toFileName(path) {
@@ -35,7 +54,9 @@ export function toFileName(path) {
   const name = win32.basename(path);
   const lowerCaseName = name.toLowerCase();
   const isSecret =
-    SECRET_FILE_NAME_PATTERN.test(lowerCaseName) || TOKEN_VALUE_PATTERN.test(lowerCaseName);
+    SECRET_FILE_NAME_PATTERN.test(lowerCaseName) ||
+    KEY_STORE_OR_HOST_NAME_PATTERN.test(lowerCaseName) ||
+    TOKEN_VALUE_PATTERN.test(lowerCaseName);
 
   return FILE_NAME_PATTERN.test(name) && !isSecret ? name : undefined;
 }

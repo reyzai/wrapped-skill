@@ -2,7 +2,7 @@ import Ajv2020 from 'ajv/dist/2020.js';
 import addFormats from 'ajv-formats';
 import assert from 'node:assert/strict';
 import { execFile } from 'node:child_process';
-import { cp, mkdir, mkdtemp, readFile, rm, stat, writeFile } from 'node:fs/promises';
+import { cp, mkdir, mkdtemp, readFile, rm, stat, symlink, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { test } from 'node:test';
@@ -85,6 +85,18 @@ function toTokenCount(timestamp, totalTokens) {
     timestamp,
     type: 'event_msg',
   };
+}
+
+// Claude Code writes a command record in the transcript for each typed custom command.
+async function writeTypedCommands(claudeConfigDir, commands) {
+  const records = commands.map((command) => ({
+    isSidechain: false,
+    message: { content: `<command-name>${command}</command-name>`, role: 'user' },
+    timestamp: '2026-10-01T09:00:00.000Z',
+    type: 'user',
+  }));
+
+  await writeTranscript(claudeConfigDir, 'typed-commands', records);
 }
 
 async function writePromptHistory(claudeConfigDir, displays) {
@@ -534,11 +546,22 @@ test('ranks the Claude Code models by their assistant messages, once each', asyn
 
 test('ranks at most ten names, with a tie in name order', async (context) => {
   const claudeConfigDir = await createTempDir(context);
-  const names = ['zoom', 'agents', 'clear', 'model', 'help', 'init', 'cost', 'diff', 'exit', 'mcp'];
+  const names = [
+    'compact',
+    'agents',
+    'clear',
+    'model',
+    'help',
+    'init',
+    'cost',
+    'context',
+    'exit',
+    'mcp',
+  ];
 
   await writePromptHistory(
     claudeConfigDir,
-    [...names, 'zoom', 'zoom', 'agents', 'review'].map((name) => `/${name}`),
+    [...names, 'compact', 'compact', 'agents', 'review'].map((name) => `/${name}`),
   );
 
   const { claudeCode } = await buildProfile(claudeConfigDir);
@@ -546,11 +569,11 @@ test('ranks at most ten names, with a tie in name order', async (context) => {
   assert.deepEqual(claudeCode.commands, {
     distinctNames: 11,
     top: [
-      { name: 'zoom', uses: 3 },
+      { name: 'compact', uses: 3 },
       { name: 'agents', uses: 2 },
       { name: 'clear', uses: 1 },
+      { name: 'context', uses: 1 },
       { name: 'cost', uses: 1 },
-      { name: 'diff', uses: 1 },
       { name: 'exit', uses: 1 },
       { name: 'help', uses: 1 },
       { name: 'init', uses: 1 },
@@ -565,6 +588,7 @@ test('keeps at most 1000 distinct names and ignores the next ones', async (conte
   const claudeConfigDir = await createTempDir(context);
   const displays = Array.from({ length: 1001 }, (_, index) => `/command-${index}`);
 
+  await writeTypedCommands(claudeConfigDir, displays);
   await writePromptHistory(claudeConfigDir, displays);
 
   const { claudeCode } = await buildProfile(claudeConfigDir);
@@ -976,4 +1000,169 @@ test('gives one profile with both agents and counts a shared active day once', a
   assert.equal(profile.claudeCode.activeDays, 4);
   assert.equal(profile.codex.activeDays, 3);
   assert.equal(profile.activeDays, 5);
+});
+
+test('counts a command only when it is built in or a transcript shows it', async (context) => {
+  const claudeConfigDir = await createTempDir(context);
+
+  await writeTypedCommands(claudeConfigDir, ['/tdd']);
+  await writePromptHistory(claudeConfigDir, [
+    '/clear',
+    '/tdd add a cart test',
+    '/ghp_16C7e42F292c6912E7710c838347Ae178B4a',
+    '/AKIAIOSFODNN7EXAMPLE',
+    '/hunter2 is my password',
+    '/acme-billing-prod deploy now',
+    '/Users',
+  ]);
+
+  const { claudeCode } = await buildProfile(claudeConfigDir);
+
+  assert.deepEqual(claudeCode.commands.top, [
+    { name: 'clear', uses: 1 },
+    { name: 'tdd', uses: 1 },
+  ]);
+});
+
+test('skips a record with a time that shows no valid day, so the profile stays valid', async (context) => {
+  const claudeConfigDir = await createTempDir(context);
+  const codexHome = await createTempDir(context);
+  const validate = addFormats(new Ajv2020({ strict: true })).compile(SCHEMA);
+  const prompts = [
+    { display: 'fix the cart', timestamp: 1790834400000 },
+    { display: 'fix the cart again', timestamp: 1e17 },
+  ];
+
+  await writeFile(
+    join(claudeConfigDir, 'history.jsonl'),
+    `${prompts.map((prompt) => JSON.stringify(prompt)).join('\n')}\n`,
+  );
+  await writeFile(
+    join(codexHome, 'history.jsonl'),
+    `${JSON.stringify({ text: 'fix the cart', ts: 1790834400000 })}\n`,
+  );
+
+  const profile = await buildProfile(claudeConfigDir, codexHome);
+
+  assert.ok(validate(profile), JSON.stringify(validate.errors));
+  assert.equal(profile.claudeCode.prompts, 1);
+  assert.equal(profile.codex, undefined);
+});
+
+test('never counts fewer than zero tokens of a kind that a later Codex CLI record leaves out', async (context) => {
+  const codexHome = await createTempDir(context);
+  const first = toTokenCount('2026-10-01T09:00:00Z', 5000);
+  const second = toTokenCount('2026-10-01T09:01:00Z', 6000);
+
+  first.payload.info.total_token_usage.cached_input_tokens = 4000;
+  first.payload.info.last_token_usage = {
+    input_tokens: 1000,
+    output_tokens: 0,
+    total_tokens: 1000,
+  };
+
+  await writeRollout(codexHome, 'thread', [
+    {
+      payload: { id: 'thread', source: 'cli' },
+      timestamp: '2026-10-01T09:00:00Z',
+      type: 'session_meta',
+    },
+    first,
+    second,
+  ]);
+
+  const { codex } = await buildProfile(MISSING, codexHome);
+
+  assert.equal(codex.tokens.cacheReadInput, 0);
+  assert.equal(codex.tokens.input, 6000);
+});
+
+test('reads a transcript that a link points to', async (context) => {
+  const claudeConfigDir = await createTempDir(context);
+  const storeDir = await createTempDir(context);
+  const projectDir = join(claudeConfigDir, 'projects', '-home-dev-shop');
+  const records = [toTranscriptRecord('user', '09:00'), toTranscriptRecord('assistant', '09:01')];
+
+  await writeFile(
+    join(storeDir, 'session.jsonl'),
+    `${records.map((record) => JSON.stringify(record)).join('\n')}\n`,
+  );
+  await mkdir(projectDir, { recursive: true });
+  await symlink(join(storeDir, 'session.jsonl'), join(projectDir, 'session.jsonl'));
+
+  const { claudeCode } = await buildProfile(claudeConfigDir);
+
+  assert.equal(claudeCode.sessions, 1);
+});
+
+test('skips a history file that the script cannot read and counts the rest', async (context) => {
+  const claudeConfigDir = await createTempDir(context);
+  const records = [toTranscriptRecord('user', '09:00'), toTranscriptRecord('assistant', '09:01')];
+
+  await writeTranscript(claudeConfigDir, 'session', records);
+  await mkdir(join(claudeConfigDir, 'history.jsonl'));
+
+  const { claudeCode } = await buildProfile(claudeConfigDir);
+
+  assert.equal(claudeCode.sessions, 1);
+  assert.equal(claudeCode.prompts, 0);
+});
+
+test('prints one error line and no stack for a wrong option', async () => {
+  await assert.rejects(runScript(process.execPath, [SCRIPT, '--pick']), (error) => {
+    assert.equal(error.code, 1);
+    assert.match(error.stderr, /^Reyz Wrapped failed: .+\n$/u);
+
+    return true;
+  });
+});
+
+test('runs when the skill folder is a link, as a skills install makes it', async (context) => {
+  const linkDir = await createTempDir(context);
+  const linkedScript = join(linkDir, 'build-profile.mjs');
+
+  await symlink(SCRIPT, linkedScript);
+
+  const { stdout } = await runScript(process.execPath, [linkedScript], {
+    env: { CLAUDE_CONFIG_DIR: `${FIXTURES}history`, CODEX_HOME: MISSING, TZ: TIME_ZONE },
+  });
+
+  assert.equal(JSON.parse(stdout).claudeCode.sessions, 2);
+});
+
+test('reads the first record of a file that starts with a byte order mark', async (context) => {
+  const claudeConfigDir = await createTempDir(context);
+
+  await writeFile(
+    join(claudeConfigDir, 'history.jsonl'),
+    `\uFEFF${JSON.stringify({ display: 'fix the cart', timestamp: 1790834400000 })}\n`,
+  );
+
+  const { claudeCode } = await buildProfile(claudeConfigDir);
+
+  assert.equal(claudeCode.prompts, 1);
+});
+
+test('counts common Turkish words in any case, and never a name, a password word or a stop word', async (context) => {
+  const claudeConfigDir = await createTempDir(context);
+
+  await writePromptHistory(claudeConfigDir, [
+    'testleri düzelt',
+    'testleri yine düzelt',
+    'DOSYAYI GÜNCELLE',
+    'ÇALIŞTIR şunu',
+    'Ahmet ile İzmir için şifre değiştir',
+    'I IN IS',
+  ]);
+
+  const { claudeCode } = await buildProfile(claudeConfigDir);
+
+  assert.deepEqual(claudeCode.topWords, [
+    { uses: 2, word: 'düzelt' },
+    { uses: 2, word: 'testleri' },
+    { uses: 1, word: 'çalıştır' },
+    { uses: 1, word: 'değiştir' },
+    { uses: 1, word: 'dosyayı' },
+    { uses: 1, word: 'güncelle' },
+  ]);
 });

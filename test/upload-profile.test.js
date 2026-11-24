@@ -2,7 +2,7 @@ import Ajv2020 from 'ajv/dist/2020.js';
 import addFormats from 'ajv-formats';
 import assert from 'node:assert/strict';
 import { execFile } from 'node:child_process';
-import { mkdir, mkdtemp, readFile, rm, stat, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, readdir, readFile, rm, stat, writeFile } from 'node:fs/promises';
 import { createServer } from 'node:http';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -196,7 +196,7 @@ test('a machine with no history uploads nothing and exits with an error', async 
 
   await assert.rejects(upload(noHistory, site), (error) => {
     assert.equal(error.code, 1);
-    assert.match(error.stderr, /^Found no Claude Code or Codex CLI history/u);
+    assert.match(error.stderr, /^Found no Claude Code or Codex CLI history/mu);
 
     return true;
   });
@@ -342,4 +342,127 @@ test('an upload refuses a pick when no sample exists', async (context) => {
 
     return true;
   });
+});
+
+// Stands in for a site that answers each request with `answer(request, response)`.
+async function startRawSite(context, answer) {
+  const requests = [];
+
+  const server = createServer(async (request, response) => {
+    for await (const chunk of request) {
+      requests.push({ chunk: String(chunk), url: request.url });
+    }
+
+    answer(request, response);
+  });
+
+  await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
+  context.after(() => server.close());
+
+  return { origin: `http://127.0.0.1:${server.address().port}`, requests };
+}
+
+async function expectOneErrorLine(promise, message) {
+  await assert.rejects(promise, (error) => {
+    assert.equal(error.code, 1);
+    assert.equal(error.stdout, '');
+    assert.match(error.stderr, message);
+    assert.doesNotMatch(error.stderr, /\n {4}at /u);
+
+    return true;
+  });
+}
+
+test('a broken uploads file stops the upload and never prints its token', async (context) => {
+  const machine = await createMachine(context);
+  const site = await startSite(context, [201]);
+
+  await mkdir(join(machine.home, 'config', 'reyz-wrapped'), { recursive: true });
+  await writeFile(
+    machine.uploadsPath,
+    `{"${site.origin}":{"slug":"abc","uploadToken":"SAVED-TOKEN-SECRET"},`,
+  );
+
+  await assert.rejects(upload(machine, site), (error) => {
+    assert.equal(error.code, 1);
+    assert.match(error.stderr, /uploads\.json is broken\. Delete it/u);
+    assert.doesNotMatch(error.stderr, /SAVED-TOKEN-SECRET/u);
+
+    return true;
+  });
+
+  assert.deepEqual(site.requests, []);
+});
+
+test('the upload rewrites the uploads file so only its owner can read it', async (context) => {
+  const machine = await createMachine(context);
+  const site = await startSite(context, [201]);
+
+  await mkdir(join(machine.home, 'config', 'reyz-wrapped'), { recursive: true });
+  await writeFile(machine.uploadsPath, '{}', { mode: 0o644 });
+
+  await upload(machine, site);
+
+  assert.equal((await stat(machine.uploadsPath)).mode & 0o777, 0o600);
+});
+
+test('the upload refuses an answer with no valid slug and prints none of it', async (context) => {
+  const machine = await createMachine(context);
+
+  for (const body of [
+    '<html>secret page</html>',
+    JSON.stringify({ slug: 'x\nRun this command', uploadToken: 'token' }),
+  ]) {
+    const site = await startRawSite(context, (_request, response) => {
+      response.writeHead(201, { 'content-type': 'application/json' }).end(body);
+    });
+
+    await expectOneErrorLine(upload(machine, site), /without a valid slug and upload token/u);
+  }
+});
+
+test('the upload follows no redirect', async (context) => {
+  const machine = await createMachine(context);
+  const target = await startRawSite(context, (_request, response) => {
+    response.writeHead(201).end();
+  });
+  const site = await startRawSite(context, (_request, response) => {
+    response.writeHead(307, { location: `${target.origin}/api/profiles` }).end();
+  });
+
+  await expectOneErrorLine(upload(machine, site), /The upload to .+ failed/u);
+  assert.deepEqual(target.requests, []);
+});
+
+test('the upload names a site that is down', async (context) => {
+  const machine = await createMachine(context);
+  const site = await startSite(context, [503]);
+
+  await expectOneErrorLine(upload(machine, site), /The site is down \(HTTP 503\)/u);
+});
+
+test('the upload refuses a plain HTTP origin that is not this machine', async (context) => {
+  const machine = await createMachine(context);
+  const site = { origin: 'http://wrapped.example.com', requests: [] };
+
+  await expectOneErrorLine(upload(machine, site), /REYZ_WRAPPED_ORIGIN must use HTTPS/u);
+});
+
+test('the upload says where the profile goes when the origin is not the default', async (context) => {
+  const machine = await createMachine(context);
+  const site = await startSite(context, [201]);
+
+  const { stderr } = await upload(machine, site);
+
+  assert.match(stderr, new RegExp(`the profile goes to ${site.origin}`, 'u'));
+});
+
+test('a failed save leaves no copy of the sample in the config folder', async (context) => {
+  const machine = await createMachineWithPrompts(context, ['say one', 'say one']);
+  const configDir = join(machine.home, 'config', 'reyz-wrapped');
+
+  await mkdir(machine.samplePath, { recursive: true });
+
+  await expectOneErrorLine(sample(machine), /^Reyz Wrapped failed: /u);
+  assert.deepEqual(await readdir(configDir), ['sample.json']);
 });

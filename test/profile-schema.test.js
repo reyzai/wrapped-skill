@@ -280,6 +280,19 @@ test('refuses a top word over the length cap, with a capital, a digit or a space
   }
 });
 
+test('accepts a 1.6.0 top word with Turkish letters and refuses the letters of other alphabets', () => {
+  for (const word of ['çalıştır', 'değiştir', 'dosyayı', 'güncelle', 'öğür']) {
+    assert.ok(
+      validate({ ...withTopWords([{ uses: 1, word }]), schemaVersion: '1.6.0' }),
+      JSON.stringify(validate.errors),
+    );
+  }
+
+  for (const word of ['größe', 'éclat', 'ñandú', 'İzmir', 'тест']) {
+    assert.equal(validate(withTopWords([{ uses: 1, word }])), false, word);
+  }
+});
+
 test('accepts a 1.2.0 profile with no counts and no quotes of 1.3.0', () => {
   const claudeCode = withoutFields(PROFILE.claudeCode, [
     ...FIELDS_ADDED_IN_1_3_0,

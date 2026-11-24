@@ -1,24 +1,29 @@
 import { execFile } from 'node:child_process';
-import { mkdir, readdir, readFile, rm, writeFile } from 'node:fs/promises';
+import { realpathSync } from 'node:fs';
+import { chmod, mkdir, readdir, readFile, rename, rm, stat, writeFile } from 'node:fs/promises';
 import { homedir } from 'node:os';
 import { basename, dirname, join } from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { parseArgs, promisify } from 'node:util';
 
 import { FILE_NAME_PATTERN, toFileName } from './file-names.mjs';
-import { COMMAND_PATTERN, hashPrompt, isPrompt, parseRecord, readLines } from './history.mjs';
 import {
-  describeSample,
-  PickError,
-  pickQuotes,
-  readQuoteSample,
-  SWEAR_WORD_PATTERN,
-} from './quotes.mjs';
-import { isControlCharacter } from './scrub-quote.mjs';
+  COMMAND_PATTERN,
+  hashPrompt,
+  isPrompt,
+  isUsableTime,
+  parseRecord,
+  readLines,
+  SKIPPED_READ_ERRORS,
+} from './history.mjs';
+import { hasAbsolutelyRight, hasApology, hasPlease, hasSwearWord, hasThanks } from './phrases.mjs';
+import { describeSample, PickError, pickQuotes, readQuoteSample } from './quotes.mjs';
+import { hasKeyShape, isControlCharacter } from './scrub-quote.mjs';
 import { listShellCommandNames, SHELL_COMMAND_PATTERN } from './shell-commands.mjs';
 import { readCountableWords, WordCounter } from './top-words.mjs';
 
 // The `$id` of `schema/profile.schema.json` holds the same version.
-export const SCHEMA_VERSION = '1.5.0';
+export const SCHEMA_VERSION = '1.6.0';
 
 // The schema holds the same cap.
 export const MAX_OWNER_NAME_LENGTH = 100;
@@ -28,6 +33,18 @@ const UPLOAD_TIMEOUT_MS = 30_000;
 const CREATED = 201;
 const NO_CONTENT = 204;
 const NOT_FOUND = 404;
+const FIRST_SERVER_ERROR_STATUS = 500;
+
+// The oldest Node.js that runs the script. Older versions lack `Array.toSorted`.
+const MIN_NODE_MAJOR = 20;
+
+// The site sends a slug and an upload token in base64url. The script prints the slug, so a slug of
+// another shape never reaches the agent.
+const SLUG_PATTERN = /^[\w-]{1,64}$/u;
+const UPLOAD_TOKEN_PATTERN = /^[\w-]{1,256}$/u;
+
+// A plain HTTP origin is safe only on this machine, as in a test.
+const LOOPBACK_HOSTS = new Set(['localhost', '127.0.0.1', '[::1]']);
 
 // People write skill and command names. Each name leaves the machine as typed. The schema holds
 // the same pattern.
@@ -61,11 +78,66 @@ const TRANSCRIPT_EXTENSION = '.jsonl';
 // The set keeps one hash for each distinct prompt. It ignores a new prompt past this bound.
 const MAX_DISTINCT_PROMPTS = 100_000;
 
-const PLEASE_PATTERN = /\b(?:please|pls|plz)\b/iu;
-const THANKS_PATTERN = /\b(?:thanks|thank you|thx)\b/iu;
-
 // Claude Code writes the slash command that the developer typed in this tag.
 const TYPED_COMMAND_PATTERN = /<command-name>\/([^<]+)<\/command-name>/u;
+
+// The built-in commands of Claude Code. Some of them, such as `/resume`, write no transcript record.
+// A command of `history.jsonl` counts only when it is one of these or a transcript shows it, so a
+// stray slash before a value, as in `/hunter2`, never uploads.
+const BUILT_IN_COMMANDS = new Set([
+  'add-dir',
+  'agents',
+  'bashes',
+  'branch',
+  'bug',
+  'clear',
+  'compact',
+  'config',
+  'context',
+  'copy',
+  'cost',
+  'doctor',
+  'effort',
+  'exit',
+  'export',
+  'fast',
+  'feedback',
+  'help',
+  'hooks',
+  'ide',
+  'init',
+  'install-github-app',
+  'keybindings',
+  'login',
+  'logout',
+  'mcp',
+  'memory',
+  'model',
+  'new',
+  'output-style',
+  'permissions',
+  'plan',
+  'plugin',
+  'pr-comments',
+  'privacy-settings',
+  'quit',
+  'release-notes',
+  'resume',
+  'review',
+  'rewind',
+  'sandbox',
+  'security-review',
+  'skills',
+  'status',
+  'statusline',
+  'tasks',
+  'terminal-setup',
+  'theme',
+  'todos',
+  'upgrade',
+  'usage',
+  'vim',
+]);
 
 // Claude Code writes the text of a skill in a meta record that starts with this prefix.
 const SKILL_TEXT_PREFIX = 'Base directory for this skill';
@@ -80,9 +152,6 @@ const REJECTION_PREFIXES = [
   "The user doesn't want to proceed with this tool use",
   "The user doesn't want to take this action",
 ];
-
-const ABSOLUTELY_RIGHT_PATTERN = /\byou(?:['’]re| are) absolutely right\b/iu;
-const APOLOGY_PATTERN = /\b(?:i apologi[sz]e|my apologies|sorry)\b/iu;
 
 const ZERO_TOKENS = Object.freeze({
   cacheCreationInput: 0,
@@ -155,7 +224,7 @@ class TimeRange {
   #lastAt = -Infinity;
 
   include(time) {
-    if (Number.isFinite(time)) {
+    if (isUsableTime(time)) {
       this.#firstAt = Math.min(this.#firstAt, time);
       this.#lastAt = Math.max(this.#lastAt, time);
     }
@@ -211,9 +280,9 @@ class PromptTally {
     this.#prompts += 1;
     this.#promptsByHour[typedAt.getHours()] += 1;
     this.#days.add(typedAt.toDateString());
-    this.#promptsWithPlease += Number(PLEASE_PATTERN.test(text));
-    this.#promptsWithThanks += Number(THANKS_PATTERN.test(text));
-    this.#promptsWithSwearWord += Number(SWEAR_WORD_PATTERN.test(text));
+    this.#promptsWithPlease += Number(hasPlease(text));
+    this.#promptsWithThanks += Number(hasThanks(text));
+    this.#promptsWithSwearWord += Number(hasSwearWord(text));
   }
 
   toBlockFields() {
@@ -248,11 +317,33 @@ function toUploadedModelName(model) {
   return MODEL_VENDOR_PATTERN.test(model) ? model : OTHER_MODELS;
 }
 
+// A synced history can link a transcript or a folder. The entry then takes the type of its target.
+// A broken link is neither a file nor a folder, so the walk skips it.
+async function followLink(directory, entry) {
+  if (!entry.isSymbolicLink()) {
+    return entry;
+  }
+
+  try {
+    const target = await stat(join(directory, entry.name));
+
+    return {
+      isDirectory: () => target.isDirectory(),
+      isFile: () => target.isFile(),
+      name: entry.name,
+    };
+  } catch {
+    return entry;
+  }
+}
+
 async function listEntries(directory) {
   try {
-    return await readdir(directory, { withFileTypes: true });
+    const entries = await readdir(directory, { withFileTypes: true });
+
+    return await Promise.all(entries.map((entry) => followLink(directory, entry)));
   } catch (error) {
-    if (error.code === 'ENOENT' || error.code === 'ENOTDIR') {
+    if (SKIPPED_READ_ERRORS.has(error.code)) {
       return [];
     }
 
@@ -260,7 +351,7 @@ async function listEntries(directory) {
   }
 }
 
-async function readClaudePromptHistory(claudeConfigDir, knownSkillNames) {
+async function readClaudePromptHistory(claudeConfigDir, { knownSkillNames, typedCommandNames }) {
   const commands = new NameCounter(NAME_PATTERN);
   const promptTally = new PromptTally();
   const words = new WordCounter(await readCountableWords());
@@ -268,14 +359,16 @@ async function readClaudePromptHistory(claudeConfigDir, knownSkillNames) {
   for await (const line of readLines(join(claudeConfigDir, 'history.jsonl'))) {
     const entry = parseRecord(line);
 
-    if (typeof entry?.display !== 'string' || !Number.isFinite(entry.timestamp)) {
+    if (typeof entry?.display !== 'string' || !isUsableTime(entry.timestamp)) {
       continue;
     }
 
-    const command = COMMAND_PATTERN.exec(entry.display);
+    const name = COMMAND_PATTERN.exec(entry.display)?.[1];
+    const isKnownCommand =
+      name !== undefined && (BUILT_IN_COMMANDS.has(name) || typedCommandNames.has(name));
 
-    if (command !== null && !knownSkillNames.has(command[1])) {
-      commands.count(command[1]);
+    if (isKnownCommand && !knownSkillNames.has(name) && !hasKeyShape(name)) {
+      commands.count(name);
     }
 
     promptTally.add(entry.display, entry.timestamp);
@@ -295,7 +388,7 @@ async function readCodexPromptHistory(codexHome) {
   for await (const line of readLines(join(codexHome, 'history.jsonl'))) {
     const entry = parseRecord(line);
 
-    if (typeof entry?.text === 'string' && Number.isFinite(entry.ts)) {
+    if (typeof entry?.text === 'string' && isUsableTime(entry.ts * MS_PER_SECOND)) {
       promptTally.add(entry.text, entry.ts * MS_PER_SECOND);
     }
   }
@@ -316,22 +409,23 @@ function toTokens(usage) {
   };
 }
 
+// The schema counts each kind from zero to the largest safe integer. A record can leave out a kind
+// that an earlier record held, so a difference can go below zero.
+function combineTokens(left, right, combine) {
+  return Object.fromEntries(
+    Object.keys(ZERO_TOKENS).map((kind) => [
+      kind,
+      Math.min(Math.max(combine(left[kind], right[kind]), 0), Number.MAX_SAFE_INTEGER),
+    ]),
+  );
+}
+
 function addTokens(total, usage) {
-  return {
-    cacheCreationInput: total.cacheCreationInput + usage.cacheCreationInput,
-    cacheReadInput: total.cacheReadInput + usage.cacheReadInput,
-    input: total.input + usage.input,
-    output: total.output + usage.output,
-  };
+  return combineTokens(total, usage, (left, right) => left + right);
 }
 
 function subtractTokens(total, usage) {
-  return {
-    cacheCreationInput: total.cacheCreationInput - usage.cacheCreationInput,
-    cacheReadInput: total.cacheReadInput - usage.cacheReadInput,
-    input: total.input - usage.input,
-    output: total.output - usage.output,
-  };
+  return combineTokens(total, usage, (left, right) => left - right);
 }
 
 // Each transcript file is in time order, so the activity keeps runs, not times. A run is a span of
@@ -343,7 +437,7 @@ class SessionActivity {
   #openRun;
 
   include(time) {
-    if (!Number.isFinite(time)) {
+    if (!isUsableTime(time)) {
       return;
     }
 
@@ -512,7 +606,7 @@ class StopCounter {
     this.#interrupts += interrupts;
     this.#rejections += rejections;
 
-    if (Number.isFinite(time)) {
+    if (isUsableTime(time)) {
       this.#addDay(toLocalDay(time), rejections + interrupts);
     }
   }
@@ -570,11 +664,11 @@ class AgentPhraseCounter {
 
     const text = toText(record.message);
 
-    if (ABSOLUTELY_RIGHT_PATTERN.test(text)) {
+    if (hasAbsolutelyRight(text)) {
       this.#absolutelyRightIds.add(messageId);
     }
 
-    if (APOLOGY_PATTERN.test(text)) {
+    if (hasApology(text)) {
       this.#apologyIds.add(messageId);
     }
   }
@@ -630,6 +724,7 @@ async function readSession(transcripts) {
   const models = new NameCounter(NAME_PATTERN);
   const typedSkills = new NameCounter(NAME_PATTERN);
   const calledSkillNames = new NameCounter(NAME_PATTERN);
+  const typedCommandNames = new NameCounter(NAME_PATTERN);
   const toolCalls = new ToolCallTally();
   const range = new TimeRange();
   const activity = new SessionActivity();
@@ -653,6 +748,7 @@ async function readSession(transcripts) {
       }
 
       previousCommand = toTypedCommand(record);
+      typedCommandNames.count(previousCommand);
       stops.count(record);
       agentPhrases.count(record);
 
@@ -697,6 +793,7 @@ async function readSession(transcripts) {
     stops,
     tokens: [...usageByMessage.values()].reduce(addTokens, ZERO_TOKENS),
     toolCalls,
+    typedCommandNames,
     typedSkills,
   };
 }
@@ -739,6 +836,7 @@ async function readTranscripts(claudeConfigDir) {
   const projectsDir = join(claudeConfigDir, 'projects');
   const typedSkills = new NameCounter(NAME_PATTERN);
   const knownSkillNames = new NameCounter(NAME_PATTERN);
+  const typedCommandNames = new NameCounter(NAME_PATTERN);
   const transcriptTally = new TranscriptTally();
   const stops = new StopCounter();
   const agentPhrases = new AgentPhraseCounter();
@@ -751,17 +849,18 @@ async function readTranscripts(claudeConfigDir) {
       typedSkills.merge(session.typedSkills);
       knownSkillNames.merge(session.typedSkills);
       knownSkillNames.merge(session.calledSkillNames);
+      typedCommandNames.merge(session.typedCommandNames);
       stops.merge(session.stops);
       agentPhrases.merge(session.agentPhrases);
     }
   }
 
-  return { agentPhrases, knownSkillNames, stops, transcriptTally, typedSkills };
+  return { agentPhrases, knownSkillNames, stops, transcriptTally, typedCommandNames, typedSkills };
 }
 
 async function readClaudeCode(claudeConfigDir) {
   const transcripts = await readTranscripts(claudeConfigDir);
-  const promptHistory = await readClaudePromptHistory(claudeConfigDir, transcripts.knownSkillNames);
+  const promptHistory = await readClaudePromptHistory(claudeConfigDir, transcripts);
 
   return {
     block: {
@@ -962,14 +1061,18 @@ async function readRollout(rollout) {
   };
 }
 
+// The day folder of `sessions/YYYY/MM/DD`.
+const MAX_ROLLOUT_FOLDER_DEPTH = 3;
+
 // Codex CLI writes `sessions/YYYY/MM/DD/rollout-*.jsonl`. The walk holds the entries of one folder
-// for each level, so it never holds a list of the whole history.
-async function* listRollouts(directory) {
+// for each level, so it never holds a list of the whole history. It goes no deeper than the day
+// folder, so a linked folder that points back up cannot loop.
+async function* listRollouts(directory, depth = 0) {
   for (const entry of await listEntries(directory)) {
     const path = join(directory, entry.name);
 
-    if (entry.isDirectory()) {
-      yield* listRollouts(path);
+    if (entry.isDirectory() && depth < MAX_ROLLOUT_FOLDER_DEPTH) {
+      yield* listRollouts(path, depth + 1);
     } else if (isTranscript(entry) && entry.name.startsWith('rollout-')) {
       yield path;
     }
@@ -1029,7 +1132,10 @@ class UploadError extends Error {}
 async function readOwnerName() {
   try {
     const { stdout } = await promisify(execFile)('git', ['config', '--global', 'user.name']);
-    const printable = [...stdout.trim()].filter((character) => !isControlCharacter(character));
+    // A format character, such as a bidi override, could change how the story shows the name.
+    const printable = [...stdout.trim()].filter(
+      (character) => !isControlCharacter(character) && !/\p{Cf}/u.test(character),
+    );
     const capped = printable.slice(0, MAX_OWNER_NAME_LENGTH).join('').trim();
 
     return capped === '' ? undefined : capped;
@@ -1048,27 +1154,102 @@ function getConfigDir() {
   return join(configHome, 'reyz-wrapped');
 }
 
-// The file maps each site origin to the slug and the upload token of its profile.
-async function readUploads(uploadsPath) {
+// Gives `{ isMissing }` for no file and `{ isBroken }` for a file that holds no JSON. A caller never
+// quotes the file in an error, because `uploads.json` holds the upload tokens.
+async function readJsonFile(path) {
+  let text;
+
   try {
-    return JSON.parse(await readFile(uploadsPath, 'utf8'));
+    text = await readFile(path, 'utf8');
   } catch (error) {
     if (error.code === 'ENOENT') {
-      return {};
+      return { isMissing: true };
     }
+
+    throw error;
+  }
+
+  try {
+    return { value: JSON.parse(text) };
+  } catch {
+    return { isBroken: true };
+  }
+}
+
+// The file maps each site origin to the slug and the upload token of its profile.
+async function readUploads(uploadsPath) {
+  const { isMissing, value } = await readJsonFile(uploadsPath);
+
+  if (isMissing) {
+    return {};
+  }
+
+  const isMap = typeof value === 'object' && value !== null && !Array.isArray(value);
+
+  if (!isMap) {
+    throw new UploadError(`${uploadsPath} is broken. Delete it to get a new story link.`);
+  }
+
+  return value;
+}
+
+function hasValidSlugAndToken(profile) {
+  return (
+    typeof profile?.slug === 'string' &&
+    SLUG_PATTERN.test(profile.slug) &&
+    typeof profile.uploadToken === 'string' &&
+    UPLOAD_TOKEN_PATTERN.test(profile.uploadToken)
+  );
+}
+
+// Antivirus software or the search index on Windows can hold a new file open for a moment, so the
+// rename tries again.
+const RENAME_ATTEMPTS = 5;
+const RENAME_RETRY_MS = 100;
+const BUSY_FILE_ERRORS = new Set(['EACCES', 'EBUSY', 'EPERM']);
+
+async function renameWithRetry(fromPath, toPath) {
+  for (let attempt = 1; ; attempt += 1) {
+    try {
+      return await rename(fromPath, toPath);
+    } catch (error) {
+      if (attempt >= RENAME_ATTEMPTS || !BUSY_FILE_ERRORS.has(error.code)) {
+        throw error;
+      }
+
+      await new Promise((resolve) => setTimeout(resolve, RENAME_RETRY_MS * attempt));
+    }
+  }
+}
+
+// Only the owner can read the file. An upload token replaces the profile, and a sample holds
+// prompts. The script writes a new file and renames it over the old one. Thus a stopped run never
+// leaves half a file, a link at the path is replaced and not followed, and the mode applies also
+// when an older run made the file. On Windows the mode has no effect, and the ACL of the user
+// config folder protects the file. A failed write deletes its new file, which holds the same data.
+async function writePrivateJson(path, value) {
+  const directory = dirname(path);
+  const partPath = `${path}.${process.pid}.part`;
+
+  await mkdir(directory, { mode: 0o700, recursive: true });
+  await chmod(directory, 0o700);
+
+  try {
+    await rm(partPath, { force: true });
+    await writeFile(partPath, `${JSON.stringify(value, null, 2)}\n`, { flag: 'wx', mode: 0o600 });
+    await renameWithRetry(partPath, path);
+  } catch (error) {
+    await rm(partPath, { force: true });
 
     throw error;
   }
 }
 
-// Only the owner can read the file. An upload token replaces the profile, and a sample holds
-// prompts.
-async function writePrivateJson(path, value) {
-  await mkdir(dirname(path), { mode: 0o700, recursive: true });
-  await writeFile(path, `${JSON.stringify(value, null, 2)}\n`, { mode: 0o600 });
-}
-
 function describeRefusal(status, uploadsPath) {
+  if (status >= FIRST_SERVER_ERROR_STATUS) {
+    return `The site is down (HTTP ${status}). Try again later.`;
+  }
+
   switch (status) {
     case 401: {
       return `The site refused the saved upload token. Delete ${uploadsPath} to get a new story link.`;
@@ -1088,19 +1269,68 @@ function describeRefusal(status, uploadsPath) {
   }
 }
 
+const PROXY_VARIABLES = ['HTTPS_PROXY', 'https_proxy', 'HTTP_PROXY', 'http_proxy'];
+
+// `fetch` reads the proxy variables only with `NODE_USE_ENV_PROXY=1`, from Node.js 22.21 and 24.5.
+function canReadProxyVariables() {
+  const [major, minor] = process.versions.node.split('.').map(Number);
+
+  return major > 24 || (major === 24 && minor >= 5) || (major === 22 && minor >= 21);
+}
+
+function describeProxyHint() {
+  if (
+    !PROXY_VARIABLES.some((name) => process.env[name]) ||
+    process.env.NODE_USE_ENV_PROXY === '1'
+  ) {
+    return '';
+  }
+
+  return canReadProxyVariables()
+    ? ' Node.js reads the proxy variables only when NODE_USE_ENV_PROXY=1 is set.'
+    : ' This Node.js ignores the proxy variables. Node.js 22.21 or 24.5 and newer read them when NODE_USE_ENV_PROXY=1 is set.';
+}
+
+// `fetch` names only `fetch failed`. The cause holds the code, such as `ENOTFOUND`.
+function describeNetworkError(error) {
+  const cause = error.cause?.code ?? error.cause?.message;
+  const reason = cause === undefined ? error.message : `${error.message} (${cause})`;
+
+  return `${reason}.${describeProxyHint()}`;
+}
+
+// A redirect could send the profile to another host, so the upload refuses it.
 async function sendRequest(url, init) {
   try {
-    return await fetch(url, { ...init, signal: AbortSignal.timeout(UPLOAD_TIMEOUT_MS) });
+    return await fetch(url, {
+      ...init,
+      redirect: 'error',
+      signal: AbortSignal.timeout(UPLOAD_TIMEOUT_MS),
+    });
   } catch (error) {
-    throw new UploadError(`The upload to ${new URL(url).origin} failed: ${error.message}`);
+    throw new UploadError(
+      `The upload to ${new URL(url).origin} failed: ${describeNetworkError(error)}`,
+    );
   }
+}
+
+// The script prints the slug, so it takes only a slug and a token of the shape that the site sends.
+async function readCreatedProfile(response) {
+  const answer = await response.json().catch(() => undefined);
+  const created = { slug: answer?.slug, uploadToken: answer?.uploadToken };
+
+  if (!hasValidSlugAndToken(created)) {
+    throw new UploadError('The site answered without a valid slug and upload token.');
+  }
+
+  return created;
 }
 
 // A saved profile that the site no longer holds gets a new slug.
 async function sendProfile({ body, origin, saved, uploadsPath }) {
   const headers = { 'content-type': 'application/json' };
 
-  if (saved !== undefined) {
+  if (hasValidSlugAndToken(saved)) {
     const response = await sendRequest(`${origin}/api/profiles/${encodeURIComponent(saved.slug)}`, {
       body,
       headers: { ...headers, authorization: `Bearer ${saved.uploadToken}` },
@@ -1122,13 +1352,34 @@ async function sendProfile({ body, origin, saved, uploadsPath }) {
     throw new UploadError(describeRefusal(response.status, uploadsPath));
   }
 
-  const { slug, uploadToken } = await response.json();
+  return readCreatedProfile(response);
+}
 
-  if (typeof slug !== 'string' || typeof uploadToken !== 'string') {
-    throw new UploadError('The site answered without a slug and an upload token.');
+// The consent text names wrapped.reyz.ai. Another origin, such as staging, works only over HTTPS or
+// on this machine.
+function readOrigin() {
+  const configured = process.env.REYZ_WRAPPED_ORIGIN;
+
+  if (!configured) {
+    return DEFAULT_ORIGIN;
   }
 
-  return { slug, uploadToken };
+  let url;
+
+  try {
+    url = new URL(configured);
+  } catch {
+    throw new UploadError('REYZ_WRAPPED_ORIGIN is not a URL.');
+  }
+
+  const isSecure =
+    url.protocol === 'https:' || (url.protocol === 'http:' && LOOPBACK_HOSTS.has(url.hostname));
+
+  if (!isSecure) {
+    throw new UploadError(`REYZ_WRAPPED_ORIGIN must use HTTPS: ${url.origin}`);
+  }
+
+  return url.origin;
 }
 
 // Prints the sample for the agent and saves it. The pick reads the saved sample to map each number
@@ -1142,24 +1393,31 @@ async function writeSample(claudeConfigDir) {
 }
 
 async function readSample(samplePath) {
-  try {
-    const { candidates } = JSON.parse(await readFile(samplePath, 'utf8'));
+  const { isBroken, isMissing, value } = await readJsonFile(samplePath);
 
-    return Array.isArray(candidates) ? candidates : [];
-  } catch (error) {
-    if (error.code === 'ENOENT') {
-      throw new PickError('No sample to pick from. Run the script with --sample first.');
-    }
-
-    throw error;
+  if (isMissing) {
+    throw new PickError('No sample to pick from. Run the script with --sample first.');
   }
+
+  if (isBroken) {
+    throw new PickError('The sample file is broken. Run the script with --sample again.');
+  }
+
+  return Array.isArray(value?.candidates) ? value.candidates : [];
 }
 
 // Prints the story link only. The upload token stays in the file, out of the agent transcript.
 // The quotes come from the Claude Code history, so they join the Claude Code block.
 async function uploadProfile(historyDirs, pick) {
-  const origin = new URL(process.env.REYZ_WRAPPED_ORIGIN || DEFAULT_ORIGIN).origin;
+  const origin = readOrigin();
   const uploadsPath = join(getConfigDir(), 'uploads.json');
+
+  if (origin !== DEFAULT_ORIGIN) {
+    process.stderr.write(
+      `REYZ_WRAPPED_ORIGIN is set, so the profile goes to ${origin}, not ${DEFAULT_ORIGIN}.\n`,
+    );
+  }
+
   const samplePath = join(getConfigDir(), 'sample.json');
 
   const { quotes, skippedNumbers } =
@@ -1203,7 +1461,7 @@ async function uploadProfile(historyDirs, pick) {
   );
 }
 
-if (import.meta.main) {
+async function runRequestedMode() {
   const { values: options } = parseArgs({
     options: {
       output: { type: 'string' },
@@ -1218,29 +1476,54 @@ if (import.meta.main) {
     codexHome: process.env.CODEX_HOME || join(homedir(), '.codex'),
   };
 
-  try {
-    if (options.sample) {
-      await writeSample(historyDirs.claudeConfigDir);
-    } else if (options.upload) {
-      await uploadProfile(historyDirs, options.pick);
-    } else {
-      const payload = `${JSON.stringify(await buildProfile(historyDirs), null, 2)}\n`;
+  if (options.sample) {
+    await writeSample(historyDirs.claudeConfigDir);
+  } else if (options.upload) {
+    await uploadProfile(historyDirs, options.pick);
+  } else {
+    const payload = `${JSON.stringify(await buildProfile(historyDirs), null, 2)}\n`;
 
-      if (options.output === undefined) {
-        process.stdout.write(payload);
-      } else {
-        await writeFile(options.output, payload);
-      }
+    if (options.output === undefined) {
+      process.stdout.write(payload);
+    } else {
+      await writeFile(options.output, payload);
     }
+  }
+}
+
+// `import.meta.main` needs Node.js 22.18 or 24.2. Node.js runs the main module from its real path,
+// so the check resolves a linked skill folder too.
+function isEntryPoint() {
+  try {
+    return realpathSync(process.argv[1]) === fileURLToPath(import.meta.url);
+  } catch {
+    return false;
+  }
+}
+
+// Every failure prints one line and exits with code 1, so the agent can show it as written.
+async function runAsEntryPoint() {
+  const nodeMajor = Number(process.versions.node.split('.')[0]);
+
+  if (nodeMajor < MIN_NODE_MAJOR) {
+    throw new Error(
+      `the script needs Node.js ${MIN_NODE_MAJOR} or newer. This is Node.js ${process.versions.node}.`,
+    );
+  }
+
+  await runRequestedMode();
+}
+
+if (isEntryPoint()) {
+  try {
+    await runAsEntryPoint();
   } catch (error) {
     const isReported =
       error instanceof UploadError || error instanceof NoHistoryError || error instanceof PickError;
 
-    if (!isReported) {
-      throw error;
-    }
-
-    process.stderr.write(`${error.message}\n`);
+    process.stderr.write(
+      isReported ? `${error.message}\n` : `Reyz Wrapped failed: ${error.message}\n`,
+    );
     process.exitCode = 1;
   }
 }

@@ -16,11 +16,11 @@ concurrency:
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 permissions:
-  contents: read # the job only clones
+  contents: read # the jobs only clone
 
 jobs:
-  check:
-    name: Lint and test
+  lint:
+    name: Lint
     # GitHub's 1-vCPU runner. The job takes seconds, and each runner bills a whole minute.
     runs-on: ubuntu-slim
     timeout-minutes: 5
@@ -36,4 +36,33 @@ jobs:
           runtime: node@26
       - run: pnpm install --frozen-lockfile --ignore-scripts
       - run: pnpm lint
+
+  test:
+    name: Test (Node ${{ matrix.node }})
+    runs-on: ubuntu-slim
+    timeout-minutes: 5
+    strategy:
+      # Each Node version reports its own result.
+      fail-fast: false
+      matrix:
+        # The skill's scripts support each of these majors.
+        node: [20, 22, 24, 26]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      # pnpm is a native binary, so it runs beside any Node version. `runtime` puts the matrix Node
+      # on PATH. The install only warns that `engines` asks for a newer Node.
+      - uses: pnpm/setup@703c52620218391530e48b9e8870d5c0082e1b9b # v2.1.0
+        with:
+          cache: true
+          install: false
+          runtime: node@${{ matrix.node }}
+      - run: pnpm install --frozen-lockfile --ignore-scripts
+      # Fails the job when another Node on the runner comes first on PATH.
+      - run: |
+          node --version
+          test "$(node -p 'process.versions.node.split(".")[0]')" = "$NODE_MAJOR"
+        env:
+          NODE_MAJOR: ${{ matrix.node }}
       - run: pnpm test

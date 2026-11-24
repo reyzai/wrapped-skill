@@ -2,8 +2,6 @@
 
 The agent skill for Reyz Wrapped. The skill reads your local Claude Code and Codex CLI history and makes a profile.
 
-This repository is private until launch.
-
 ## Install
 
 ```sh
@@ -12,7 +10,7 @@ npx skills add reyzai/wrapped-skill
 
 ## Build the profile
 
-`skills/wrapped/scripts/build-profile.mjs` reads the Claude Code and Codex CLI history and writes one profile payload. It imports only `node:` modules.
+`skills/wrapped/scripts/build-profile.mjs` reads the Claude Code and Codex CLI history and writes one profile payload. It imports only `node:` modules and runs on Node.js 20 or newer. On an older version, from Node.js 16.6, it prints an error and exits with code 1. No file of the script uses syntax that Node.js 16.6 cannot parse, so the check always runs.
 
 ```sh
 node skills/wrapped/scripts/build-profile.mjs
@@ -24,8 +22,11 @@ node skills/wrapped/scripts/build-profile.mjs --output profile.json
 - The script prints the payload to stdout. `--output <path>` writes it to a file.
 - On a machine with no Claude Code and no Codex CLI history, the script prints an error, exits with code 1 and writes no payload.
 - The script reads each file line by line. It skips a line longer than 32 MiB.
+- The script skips a file or a folder that it cannot read, and a record with a time outside the years 2000 to 9998. The site refuses a day with a year of more than four digits, and a time zone can move a day into the next year. A linked file or folder counts as its target.
+- Every failure prints one line on stderr and exits with code 1. A line never quotes a saved file, because `uploads.json` holds upload tokens.
 - The script holds one entry for each active day, at most 1000 names for each name list and one count for each word of the common word list. For a Claude Code project, it holds the paths of its transcripts. For a Claude Code session, it holds one entry for each assistant message and each tool call, and one run of activity for each idle gap and each transcript file. For a Codex CLI thread, it holds one run of activity for each idle gap. It walks the Codex CLI session folders one folder at a time, so it never holds the paths of the whole history.
 - Skill and command names upload as the developer typed them. A name that does not match the schema pattern never uploads.
+- A command of `history.jsonl` counts only when it is a built-in command of Claude Code or a transcript shows it as a typed command. A name with a key prefix or a long hex run never counts. Thus a stray slash before a value, as in `/hunter2`, never uploads.
 - Shell command names and file names follow the rules in "Shell commands and edited files" below.
 - A model name uploads only when it starts with the prefix of a known vendor: `claude-` (Anthropic), or `gpt-`, `chatgpt-`, `codex-` or `o` and a digit, such as `o3` (OpenAI). Every other name, such as a custom deployment, counts under the one name `other`. The schema holds the same rule.
 
@@ -48,16 +49,21 @@ Each agent has its own block in the payload: `claudeCode` and `codex`. The block
 - A model use is one assistant message. The ranking holds the `model` of each message, counted once.
 - A repeated prompt is a prompt that repeats an earlier prompt word for word. Case and runs of white space do not count as a difference. The script remembers 100 000 distinct prompts, as hashes.
 - The `uses` of a repeated quote count the same prompts as `repeatedPrompts` does.
-- `promptsWithPlease` counts prompts that hold "please", "pls" or "plz". `promptsWithThanks` counts prompts that hold "thanks", "thank you" or "thx".
-- `promptsWithSwearWord` counts prompts that hold a word of a fixed list. The list holds George Carlin's seven words (1972), with their common inflections. The appendix to FCC v. Pacifica Foundation (1978) lists them. The list also holds "bullshit", "crap", "damn", "wtf", "ffs" and "stfu". It is English only.
+- The phrase counts below cover each language of the Reyz landing page: English, Turkish, German, French, Italian and Portuguese. `skills/wrapped/scripts/phrases.mjs` holds the phrases. To add a language, add its phrases to each list there.
+- `promptsWithPlease` counts prompts that hold "please", "pls" or "plz", or the same word in another language, such as "bitte", "s'il te plaît", "per favore", "por favor" or "lütfen". `promptsWithThanks` counts prompts that hold "thanks", "thank you" or "thx", or "danke", "merci", "grazie", "obrigado" or "teşekkürler".
+- `promptsWithSwearWord` counts prompts that hold a word of a fixed list. The English list starts from George Carlin's seven words (1972), with their common inflections. The appendix to FCC v. Pacifica Foundation (1978) lists them. It adds common words such as "bullshit", "crap", "damn", "asshole", "bitch" and "bastard", and short forms such as "wtf", "ffs" and "stfu".
+- Turkish is the best supported language after English, because we expect the most users there after English. Its list is the largest after English. It holds the stems with their endings, such as `siktir`, `siktiğimin`, `sikeyim` and `amına koyayım`. It holds the spellings without Turkish letters, such as `amina` and `sktr`, and short forms such as `amk` and `aq`. A stem needs one of its endings, so a word such as `sikke` does not count. The stem `sik` takes only the dotted `i`, because `sık` (often) and `sıktı` (it bored me) are common words. The script folds `I` to `ı` for the Turkish words, so `SIK SIK` in capitals stays `sık sık`. In capitals, only the dotted `İ` marks `sik`, as a Turkish keyboard writes it.
+- Each other language has a short list of its common swear words and short forms, such as "Scheiße", "Hurensohn", "putain", "ptn", "cazzo", "porco dio", "porra" and "pqp".
+- A list leaves out a word that is also a common word, such as `con`, `Mist`, `got`, `pic`, `amin`, `mk` or `dick`. It also leaves out slurs and mild insults, such as `salak` or `aptal`.
+- A phrase matches only as whole words, in any case. The script first joins each accent to its letter (NFC) and lowers the case. It maps the Turkish `İ` to `i`, and a phrase accepts `i` for `ı`, so `ANANI SİKEYİM` counts.
 - `topWords` holds the ten words that the developer typed most often in prompts, by uses and then by word. "Top words" below gives the rules.
 - An interrupt is a user stop of a running turn. Claude Code writes it as the text `[Request interrupted by user]`, with ` for tool use` when the stop ends a tool call.
 - A rejection is a tool call that the user denied. Claude Code answers it with an error result. The result starts with `The user doesn't want to proceed with this tool use` or `The user doesn't want to take this action`.
 - A denial by the auto mode classifier or a safety check starts with `Permission for this`. It is not a rejection.
 - A rejection ends the turn with an interrupt record too. That record counts as the rejection only, so one denial counts once.
 - `stops.worstDay` is the local day with the most interrupts and rejections. A tie gives the earliest day.
-- `agentPhrases.absolutelyRight` counts assistant messages that hold "You're absolutely right" or "You are absolutely right".
-- `agentPhrases.apologies` counts assistant messages that hold "I apologize", "I apologise", "my apologies" or "sorry".
+- `agentPhrases.absolutelyRight` counts assistant messages that hold "You're absolutely right" or "You are absolutely right", or the same phrase in another language, such as "Du hast völlig recht", "Vous avez tout à fait raison", "Hai perfettamente ragione", "Você tem toda a razão" or "Kesinlikle haklısınız". The agent writes in the language of the developer.
+- `agentPhrases.apologies` counts assistant messages that hold "I apologize", "I apologise", "my apologies" or "sorry", or an apology in another language, such as "Entschuldigung", "désolé", "mi dispiace", "desculpe" or "özür dilerim".
 - Each assistant message counts once for each phrase.
 - Stops and agent phrases come from the main thread only. Subagent records do not count. A copied record counts once.
 
@@ -79,7 +85,7 @@ The Codex numbers have the Claude Code definitions. Only the records differ.
 
 `schema/profile.schema.json` defines the payload. Its `$id` and the `schemaVersion` field hold the same version.
 
-- Each new field needs a new version in the `$id`, such as `1.1.0`. The quotes and the counts of stops, phrases and words came in `1.3.0`. The top words and the active hours came in `1.4.0`. The count of typed skills only, the shell commands and the edited files came in `1.5.0`.
+- Each new field needs a new version in the `$id`, such as `1.1.0`. The quotes and the counts of stops, phrases and words came in `1.3.0`. The top words and the active hours came in `1.4.0`. The count of typed skills only, the shell commands and the edited files came in `1.5.0`. The Turkish letters in a top word, and the phrase counts in six languages, came in `1.6.0`.
 - A new field in a minor version is optional, so an older payload stays valid.
 - Until launch, our own site is the only reader. So a field that becomes optional, such as `claudeCode` in `1.2.0`, is a minor version. So is a field that changes meaning, such as `skills` in `1.5.0`. After launch, each of them needs a new major version.
 - In the new schema, the `schemaVersion` `const` becomes an `enum` of every accepted version.
@@ -143,7 +149,7 @@ node skills/wrapped/scripts/build-profile.mjs --upload --pick 2,5,11
 3. Drop a prompt of more than one line, or with a paste marker such as `[Pasted text #1]`.
 4. Drop a prompt that holds a key prefix from the [gitleaks](https://github.com/gitleaks/gitleaks) rule set. The prefixes cover AWS, GitHub, GitLab, Slack, Stripe, OpenAI, Anthropic, Google, npm, PyPI, SendGrid, Shopify, DigitalOcean, Twilio, Hugging Face and JSON Web Tokens.
    gitleaks also fixes the length after each prefix. The script drops on the prefix alone, so a cut key drops too.
-5. Drop a prompt with a password word in any form, with or without a value. The words are `password`, `pass`, `pw`, `pwd`, `passphrase`, `secret`, `token`, `api key`, `otp`, `pin` and `credentials`. They also include `Passwort`, `şifre`, `contraseña` and `mot de passe`.
+5. Drop a prompt with a password word in any form, with or without a value. The words are `password`, `pass`, `pw`, `pwd`, `passphrase`, `secret`, `token`, `api key`, `otp`, `pin` and `credentials`. They also include the password, secret and key words of each language of the landing page, and Spanish, such as `Kennwort`, `mdp`, `mot de passe`, `chiave`, `senha`, `şifre`, `parola`, `anahtar` and `contraseña`. A word for a key drops a prompt in these languages, although the English word `key` alone does not. Turkish `parola` means password, but Italian `parola` means word. Turkish comes first, so an Italian prompt with `parola` drops.
 6. Drop a prompt with an assignment to a key word of the gitleaks `generic-api-key` rule, a `Bearer` token or a PEM block.
 7. Drop a prompt with a pair such as `admin:hunter2`, an ARN or a webhook.
 8. Drop a prompt with a host or an email address in words (`db dot internal`), or an IP address in words (`10 0 0 5`).
@@ -169,7 +175,8 @@ The schema refuses a quote over 80 code points. It also refuses a control or for
 | A name of a person, a place, a company, a project or an address passes. | The agent skips quotes with names. File names and host names are masked. |
 | A secret split over two prompts passes. | Each quote is one prompt of one line. |
 | The scrub drops many harmless prompts, such as `make the tests pass`, and masks words such as `and/or`. | None needed. The scrub prefers to drop. |
-| The swear word list and most password words are English only. | None for the count. The agent skips private quotes. |
+| The swear words and the password words cover only English, German, French, Italian, Portuguese, Turkish and some Spanish. | None for the count. The agent skips private quotes. |
+| A phrase list holds the common forms only. A rare form, a typo or a masked form such as `s.ktir` does not count. | None needed. Each count is an estimate. A native speaker checks each list. |
 
 ## Active hours
 
@@ -199,32 +206,36 @@ Each agent block holds `activeHours` and `longestSessionHours`. Both come from t
 
 1. Skip a bare slash command, bash mode input and a bare `exit` or `quit`, as the prompt count does.
 2. Skip each paste marker, such as `[Pasted text #1 +10 lines]` or `[Image #2]`.
-3. Split the rest at white space. Apply NFKC and lower case to each token. Remove the opening punctuation before it and the closing punctuation after it, but not a slash, a backslash or an `@`.
+3. Split the rest at white space. Apply NFKC and lower case to each token. The Turkish `İ` becomes `i`. A token of three letters or more with `I` tries both `i` and the Turkish `ı`, so `ÇALIŞTIR` counts as `çalıştır`. A shorter token keeps `i`, so the English `I` or `IN` never becomes a Turkish word. Remove the opening punctuation before it and the closing punctuation after it, but not a slash, a backslash or an `@`.
 4. Count the token only when it is a countable word. A slash command name, a path, a URL or an email never is, because the slash or the `@` stays in the token.
 5. Upload the ten words with the most uses. A tie gives the first word in alphabetical order.
 
 A countable word passes four checks:
 
-- The common word list holds it.
-- It holds only the letters a to z, and at most 15 of them. The schema holds the same pattern and cap.
-- The stop word list does not hold it.
+- The English or the Turkish common word list holds it.
+- It holds only the letters a to z, ç, ğ, ı, ö, ş and ü, and at most 15 of them. The schema holds the same pattern and cap. The Turkish letters came in `1.6.0`.
+- Neither stop word list holds it.
 - The quote scrub keeps it as it is. Thus a password word, such as `secret`, `token`, `pass` or `pin`, never counts.
 
-The lists are in `skills/wrapped/words/`. A test keeps each file under 128 KiB, because the skill installs them.
+The lists are in `skills/wrapped/words/`. A test keeps each file under 512 KiB, because the skill installs them.
 
 - `common-words.txt` holds 11 109 common English words, 93 KB. It is a modified extract of [SCOWL](http://wordlist.aspell.net/) 2020.12.07: the words of size 10 and 20 of the `english-words`, `american-words` and `british-words` lists. The extract drops possessives and words with a character outside a to z. SCOWL and its VarCon spelling lists are under permissive licences. Its word sources at sizes 10 and 20, Moby Words II and Brian Kelk's UK English word list, are in the public domain.
 - `stop-words.txt` holds the 174 words of the [Snowball](https://snowballstem.org/algorithms/english/stop.txt) English stop word list, under the BSD 3-clause licence.
+- `common-words-tr.txt` holds 30 519 Turkish words of two letters or more, 262 KB. It is a modified extract of the lexicon of [Zemberek-NLP](https://github.com/ahmetaa/zemberek-nlp), under the Apache License 2.0. It holds the dictionary words with no proper noun, each verb as its stem, which is also its imperative, such as `düzelt` and `ekle`. It also holds the lower-case forms of the 10 000 most frequent words of a Turkish news corpus, except a name of a person or a place that the dictionary does not hold as a common word. Reyz added 108 coding words that the sources lack, such as `değiştir`, `çalıştır`, `kodu` and `testleri`.
+- `stop-words-tr.txt` holds the 467 Turkish stop words of [stopwords-iso](https://github.com/stopwords-iso/stopwords-tr), under the MIT licence, such as `ve`, `bir`, `için`, `neden` and `yine`.
 
-`skills/wrapped/THIRD_PARTY_NOTICES` holds both licences.
+`skills/wrapped/THIRD_PARTY_NOTICES` holds each licence. It also names the source commits and the steps of each extract.
 
-The swear word list is English only, so the lists are English only too. A word in another language never counts.
+A word in another language than English or Turkish never counts, although the phrase counts cover more languages.
 
 ### Gaps of the top words
 
 | Gap | Mitigation |
 | --- | --- |
 | A common word that is also the name of a person, a company or a project passes, such as `bill`, `apple` or `atlas`. The proper names of SCOWL up to size 50 match 304 words of the list, such as `branch`, `case` and `best`. | The consent text says that common words that are also names can upload. The list holds no word that is only a name. |
-| A word in a language other than English never counts. | None needed. The scene shows fewer words. |
+| A word in a language other than English or Turkish never counts. | None needed. The scene shows fewer words. |
+| Turkish adds endings to a word, so `test`, `testi` and `testleri` count as three words. Only the forms that a list holds count. | The lists hold the frequent forms. The scene shows the form that the developer typed most. |
+| The Turkish list holds dictionary words that are also names, such as `deniz`, `toprak` or `umut`. | The consent text says that common words that are also names can upload. The list holds no word that is only a name. |
 | A word of a path with a space in it, or a word in a code span, counts. | It is a common English word. |
 
 ## Shell commands and edited files
@@ -263,8 +274,10 @@ The runners are `brew`, `bun`, `bundle`, `cargo`, `deno`, `docker`, `dotnet`, `g
   - a name with the word `token` or `tokens` between separators, such as `token.json`. `tokenizer.ts` stays;
   - `auth.json`, `oauth_creds.json`, a name that ends with `-key.json` or `_key.json`, `wp-config.php`, and a name that starts with `kubeconfig`;
   - `npmrc`, `netrc`, `pypirc`, `pgpass` and `htpasswd`, also with a leading `_`, and `known_hosts` and `authorized_keys`;
-  - a token value: a key prefix such as `ghp_`, `gho_`, `github_pat_`, `sk-`, `xoxb-` or `AKIA`, or a run of 20 or more letters and digits with a digit in it.
-- The schema refuses the same secret names in any case, with a `not` pattern on `fileName`. It writes each letter as a class such as `[eE]`, because a JSON Schema pattern has no case-insensitive flag. The token value check runs in the script only.
+  - a token value: a key prefix such as `ghp_`, `github_pat_`, `glpat-`, `sk-`, `sk_live_`, `xoxb-` or `AKIA` at the start or after a separator, `hf_`, `npm_` or `pypi_` with 10 or more letters and digits after it, or a run of 20 or more letters and digits with a digit in it;
+  - more key and secret stores: `.der` files, `accessKeys*`, `rootkey*`, a name with `adminsdk` or `.keychain`, and `wallet.dat`;
+  - a name with an IP address, such as `10.0.0.5.conf`, or with a host label such as `.com.` or `.internal.`, such as `db.prod.acme.com.conf`.
+- The schema refuses the first secret names in any case, with a `not` pattern on `fileName`. It writes each letter as a class such as `[eE]`, because a JSON Schema pattern has no case-insensitive flag. The token value check, the extra key stores and the host check run in the script only.
 
 ### Gaps of the shell commands and the edited files
 
@@ -272,8 +285,10 @@ The runners are `brew`, `bun`, `bundle`, `cargo`, `deno`, `docker`, `dotnet`, `g
 | --- | --- |
 | A file name can name a project, a person or a company, such as `acme-pitch.md`. | The consent text says so. A file name holds no folder. A command name is always a known public program. |
 | A well-known program outside the list does not count. | The list holds about 250 common programs. A new entry is one word in `shell-commands.mjs`. |
-| A secret file with a name outside the list uploads its name, such as `prod.yaml`. Its content never uploads. | The list holds the common names of key, credential and environment files, and token values. |
+| A secret file with a name outside the list uploads its name, such as `prod.yaml`. Its content never uploads. | The list holds the common names of key, credential and environment files, common key prefixes and long token values. |
+| A host name with no known host label passes, such as `db.acme.conf`. | The consent text says that a file name can hold a project name. A file name holds no folder. |
 | A command after a heredoc with no delimiter line, or after a `case` statement, does not count. | None needed. The script prefers to drop. |
+| A custom command that no transcript shows does not count. Claude Code deletes transcripts after 30 days by default, so an older custom command drops, and so does a built-in command that the list misses. | The built-in commands always count. A new built-in command is one word in `build-profile.mjs`. |
 | A long history can edit more than 1000 different files. The counter then ignores each new name. | The ranking shows the ten most used names. A name with many uses usually comes before the bound. |
 | The Codex CLI fork rule and the copy of a subagent thread count as the tokens do. A fork from an older Codex CLI counts its whole file. | The same gap holds for the tokens. |
 
@@ -290,14 +305,20 @@ node skills/wrapped/scripts/build-profile.mjs --upload
 
 - The script adds the global git user name (`git config --global user.name`) to the payload as `ownerName`. A machine with no name uploads none.
 - The first upload sends `POST /api/profiles`. The site answers a slug and an upload token.
-- The script saves the slug and the token in `reyz-wrapped/uploads.json` in the user config folder: `$XDG_CONFIG_HOME` or `~/.config`, and `%APPDATA%` on Windows. Only the owner can read the file.
+- The script saves the slug and the token in `reyz-wrapped/uploads.json` in the user config folder: `$XDG_CONFIG_HOME` or `~/.config`, and `%APPDATA%` on Windows.
+- The script writes each file to a new file and renames it, so a stopped run never leaves half a file. On macOS and Linux it sets mode 0600 on the file and 0700 on the folder each time. On Windows the mode has no effect, and the ACL of `%APPDATA%` protects the file.
+- A broken `uploads.json` stops the upload with a message to delete it. A broken sample asks for a new `--sample`.
 - A later upload sends `PUT /api/profiles/<slug>` with the saved token, so the same link updates. When the site no longer holds the profile, the script makes a new one.
 - The script prints the story link, `https://wrapped.reyz.ai/s/<slug>`, and the owner name. It never prints the upload token, so the token stays out of the agent transcript.
-- Set `REYZ_WRAPPED_ORIGIN` to upload to another site, such as staging. The file keeps one profile for each origin.
+- Set `REYZ_WRAPPED_ORIGIN` to upload to another site, such as staging. The file keeps one profile for each origin, so a token never goes to another origin.
+- Another origin must use HTTPS. Plain HTTP works only on `localhost`, `127.0.0.1` and `[::1]`. The script names the other origin on stderr, because the consent text names wrapped.reyz.ai.
+- The upload follows no redirect, so a redirect never sends the profile to another host.
+- The script takes only a slug and a token in base64url from the site. A slug of another shape never reaches the output.
+- A network error names its cause, such as `ENOTFOUND`. Node.js reads `HTTPS_PROXY` only when `NODE_USE_ENV_PROXY=1` is set, from Node.js 22.21 and 24.5. When a proxy variable is set, the error says so, or says that this Node.js version ignores the variables.
 
 ## Develop
 
-You need Node.js 26 (LTS) and pnpm.
+You need Node.js 26 (LTS) and pnpm. CI runs the tests on Node.js 20, 22, 24 and 26, because the skill runs on Node.js 20 or newer.
 
 ```sh
 pnpm install

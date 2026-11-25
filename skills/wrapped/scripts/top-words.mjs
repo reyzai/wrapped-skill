@@ -29,23 +29,34 @@ async function readWordList(fileName) {
   return words;
 }
 
-// English dev prompts hold these short Turkish stop words too, as in `az login` or `replace var`.
-const AMBIGUOUS_TURKISH_STOP_WORDS = new Set([
-  'az',
-  'o',
-  'ne',
-  'de',
-  'en',
-  'da',
-  'ya',
-  'var',
-  'ama',
-  'tam',
+// A marker is a frequent Turkish stop word that no English list holds, with no Turkish letter but `ı`.
+export const TURKISH_MARKER_WORDS = new Set([
+  'ancak',
+  'aslında',
+  'ayrıca',
+  'bir',
+  'bu',
+  'bunu',
+  'daha',
+  'diye',
+  'gibi',
+  'hangi',
+  'ile',
+  'kadar',
+  'nasıl',
+  'neden',
+  'olarak',
+  'sadece',
+  'sonra',
+  've',
+  'yani',
+  'yine',
+  'zaten',
 ]);
 
 // A word counts only when a common word list holds it, no stop word list does, and the quote scrub
 // keeps it as it is. Thus a name that is no common word never counts, and neither does a password
-// word. The third set holds the Turkish stop words that mark a prompt as Turkish.
+// word.
 export async function readWordSets() {
   const englishStopWords = await readWordList('stop-words.txt');
   const turkishStopWords = await readWordList('stop-words-tr.txt');
@@ -59,18 +70,10 @@ export async function readWordSets() {
     !turkishStopWords.has(word) &&
     scrubQuote(word) === word;
 
-  const isEnglish = (word) => englishCommonWords.has(word) || englishStopWords.has(word);
-
   return {
     countableEnglishWords: new Set([...englishCommonWords].filter(isCountable)),
     countableTurkishOnlyWords: new Set(
       [...turkishCommonWords].filter((word) => isCountable(word) && !englishCommonWords.has(word)),
-    ),
-    // The Turkish stop word list also holds English words, such as `on`, `her` and `nice`.
-    turkishOnlyStopWords: new Set(
-      [...turkishStopWords].filter(
-        (word) => !isEnglish(word) && !AMBIGUOUS_TURKISH_STOP_WORDS.has(word),
-      ),
     ),
   };
 }
@@ -84,13 +87,11 @@ const TURKISH_LETTER_PATTERN = /[çğıöşüÇĞÖŞÜİ]/u;
 export class WordCounter {
   #countableEnglishWords;
   #countableTurkishOnlyWords;
-  #turkishOnlyStopWords;
   #usesByWord = new Map();
 
-  constructor({ countableEnglishWords, countableTurkishOnlyWords, turkishOnlyStopWords }) {
+  constructor({ countableEnglishWords, countableTurkishOnlyWords }) {
     this.#countableEnglishWords = countableEnglishWords;
     this.#countableTurkishOnlyWords = countableTurkishOnlyWords;
-    this.#turkishOnlyStopWords = turkishOnlyStopWords;
   }
 
   count(prompt) {
@@ -121,8 +122,8 @@ export class WordCounter {
       TURKISH_LETTER_PATTERN.test(prompt.normalize('NFKC')) ||
       tokenForms.some(
         ([form, dotlessForm]) =>
-          this.#turkishOnlyStopWords.has(form) ||
-          this.#turkishOnlyStopWords.has(dotlessForm) ||
+          TURKISH_MARKER_WORDS.has(form) ||
+          TURKISH_MARKER_WORDS.has(dotlessForm) ||
           (dotlessForm !== undefined &&
             !this.#countableEnglishWords.has(form) &&
             this.#countableTurkishOnlyWords.has(dotlessForm)),

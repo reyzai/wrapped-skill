@@ -1231,7 +1231,7 @@ test('counts a word of the Turkish list alone in a capital prompt with a dotless
   ]);
 });
 
-test('counts a word of the Turkish list alone in a capital prompt with a dotless I stop word', async (context) => {
+test('counts a word of the Turkish list alone in a capital prompt with a dotless I marker word', async (context) => {
   const claudeConfigDir = await createTempDir(context);
 
   await writePromptHistory(claudeConfigDir, ['NASIL DEV REPO']);
@@ -1257,7 +1257,7 @@ test('counts a word of the Turkish list alone in a prompt with a decomposed Turk
   ]);
 });
 
-test('counts no word of the Turkish list alone in a prompt whose only Turkish stop word is short and English-looking', async (context) => {
+test('counts a word of the Turkish list alone only in a prompt with a Turkish marker word', async (context) => {
   const claudeConfigDir = await createTempDir(context);
 
   await writePromptHistory(claudeConfigDir, [
@@ -1267,22 +1267,25 @@ test('counts no word of the Turkish list alone in a prompt whose only Turkish st
     'o3 vs o dev repo',
     'dev repo tam',
     'replace var in the dev build',
+    'ask ben to review the dev repo',
+    'kim said the dev repo is broken',
+    'push eden branch to dev repo',
+    'the dev repo is ila ready',
+    'set mu to 0.5 in the dev config',
+    'set de locale for the dev repo',
+    'en dash in the dev repo',
+    'da team dev repo',
+    'ya dev repo',
     'dev ve repo',
     'bu dev repo',
   ]);
 
   const { claudeCode } = await buildProfile(claudeConfigDir);
+  const turkishOnlyWords = claudeCode.topWords.filter(({ word }) => ['dev', 'repo'].includes(word));
 
-  assert.deepEqual(claudeCode.topWords, [
+  assert.deepEqual(turkishOnlyWords, [
     { uses: 2, word: 'dev' },
     { uses: 2, word: 'repo' },
-    { uses: 1, word: 'build' },
-    { uses: 1, word: 'flag' },
-    { uses: 1, word: 'replace' },
-    { uses: 1, word: 'server' },
-    { uses: 1, word: 'session' },
-    { uses: 1, word: 'set' },
-    { uses: 1, word: 'start' },
   ]);
 });
 

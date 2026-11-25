@@ -20,7 +20,7 @@ import { hasAbsolutelyRight, hasApology, hasPlease, hasSwearWord, hasThanks } fr
 import { describeSample, PickError, pickQuotes, readQuoteSample } from './quotes.mjs';
 import { hasKeyShape, isControlCharacter } from './scrub-quote.mjs';
 import { listShellCommandNames, SHELL_COMMAND_PATTERN } from './shell-commands.mjs';
-import { readCountableWords, WordCounter } from './top-words.mjs';
+import { readCountableWordSets, WordCounter } from './top-words.mjs';
 
 // The `$id` of `schema/profile.schema.json` holds the same version.
 export const SCHEMA_VERSION = '1.6.0';
@@ -354,7 +354,7 @@ async function listEntries(directory) {
 async function readClaudePromptHistory(claudeConfigDir, { knownSkillNames, typedCommandNames }) {
   const commands = new NameCounter(NAME_PATTERN);
   const promptTally = new PromptTally();
-  const words = new WordCounter(await readCountableWords());
+  const words = new WordCounter(await readCountableWordSets());
 
   for await (const line of readLines(join(claudeConfigDir, 'history.jsonl'))) {
     const entry = parseRecord(line);

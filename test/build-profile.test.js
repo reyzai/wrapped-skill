@@ -1166,3 +1166,79 @@ test('counts common Turkish words in any case, and never a name, a password word
     { uses: 1, word: 'güncelle' },
   ]);
 });
+
+test('counts no word of the Turkish list alone in a prompt with no Turkish letter or stop word', async (context) => {
+  const claudeConfigDir = await createTempDir(context);
+
+  await writePromptHistory(claudeConfigDir, [
+    'start the dev server',
+    'PUSH THE REPO ONLINE',
+    'a nice web bin on her cart',
+    'FIX THE DEV SERVER IN CI',
+    'ADD A TIP TO THE DEV KIT',
+  ]);
+
+  const { claudeCode } = await buildProfile(claudeConfigDir);
+
+  assert.deepEqual(claudeCode.topWords, [
+    { uses: 2, word: 'server' },
+    { uses: 1, word: 'add' },
+    { uses: 1, word: 'fix' },
+    { uses: 1, word: 'kit' },
+    { uses: 1, word: 'push' },
+    { uses: 1, word: 'start' },
+    { uses: 1, word: 'tip' },
+  ]);
+});
+
+test('counts a word of the Turkish list alone in each prompt with a Turkish letter or stop word', async (context) => {
+  const claudeConfigDir = await createTempDir(context);
+
+  await writePromptHistory(claudeConfigDir, [
+    'start the dev server',
+    'bu dev sunucu',
+    'DEV SUNUCUYU AÇ',
+    'düzelt',
+  ]);
+
+  const { claudeCode } = await buildProfile(claudeConfigDir);
+
+  assert.deepEqual(claudeCode.topWords, [
+    { uses: 2, word: 'dev' },
+    { uses: 1, word: 'aç' },
+    { uses: 1, word: 'düzelt' },
+    { uses: 1, word: 'server' },
+    { uses: 1, word: 'start' },
+    { uses: 1, word: 'sunucu' },
+    { uses: 1, word: 'sunucuyu' },
+  ]);
+});
+
+test('counts a word of the Turkish list alone in a capital prompt with a dotless I word', async (context) => {
+  const claudeConfigDir = await createTempDir(context);
+
+  await writePromptHistory(claudeConfigDir, ['KAPI', 'DEV ORTAMI KAPALI']);
+
+  const { claudeCode } = await buildProfile(claudeConfigDir);
+
+  assert.deepEqual(claudeCode.topWords, [
+    { uses: 1, word: 'dev' },
+    { uses: 1, word: 'kapalı' },
+    { uses: 1, word: 'kapı' },
+    { uses: 1, word: 'ortamı' },
+  ]);
+});
+
+test('counts a word of the Turkish list alone in a prompt with a capital dotted İ', async (context) => {
+  const claudeConfigDir = await createTempDir(context);
+
+  await writePromptHistory(claudeConfigDir, ['DEV REPO İNDİR']);
+
+  const { claudeCode } = await buildProfile(claudeConfigDir);
+
+  assert.deepEqual(claudeCode.topWords, [
+    { uses: 1, word: 'dev' },
+    { uses: 1, word: 'indir' },
+    { uses: 1, word: 'repo' },
+  ]);
+});

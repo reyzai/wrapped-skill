@@ -31,51 +31,84 @@ async function readWordList(fileName) {
 
 // A word counts only when a common word list holds it, no stop word list does, and the quote scrub
 // keeps it as it is. Thus a name that is no common word never counts, and neither does a password
-// word. The lists cover English and Turkish.
-export async function readCountableWords() {
-  const stopWords = new Set([
-    ...(await readWordList('stop-words.txt')),
-    ...(await readWordList('stop-words-tr.txt')),
-  ]);
-  const commonWords = new Set([
-    ...(await readWordList('common-words.txt')),
-    ...(await readWordList('common-words-tr.txt')),
-  ]);
+// word.
+export async function readCountableWordSets() {
+  const englishStopWords = await readWordList('stop-words.txt');
+  const turkishStopWords = await readWordList('stop-words-tr.txt');
+  const englishCommonWords = await readWordList('common-words.txt');
+  const turkishCommonWords = await readWordList('common-words-tr.txt');
 
-  return new Set(
-    [...commonWords].filter(
-      (word) =>
-        WORD_PATTERN.test(word) &&
-        word.length <= MAX_WORD_LENGTH &&
-        !stopWords.has(word) &&
-        scrubQuote(word) === word,
+  const isCountable = (word) =>
+    WORD_PATTERN.test(word) &&
+    word.length <= MAX_WORD_LENGTH &&
+    !englishStopWords.has(word) &&
+    !turkishStopWords.has(word) &&
+    scrubQuote(word) === word;
+
+  const isEnglish = (word) => englishCommonWords.has(word) || englishStopWords.has(word);
+
+  return {
+    countableEnglishWords: new Set([...englishCommonWords].filter(isCountable)),
+    countableTurkishOnlyWords: new Set(
+      [...turkishCommonWords].filter((word) => isCountable(word) && !englishCommonWords.has(word)),
     ),
-  );
+    // The Turkish stop word list also holds English words, such as `on`, `her` and `nice`.
+    turkishOnlyStopWords: new Set([...turkishStopWords].filter((word) => !isEnglish(word))),
+  };
 }
 
 const MIN_DOTLESS_TOKEN_LENGTH = 3;
 
+// English writes the capital `I` too, so only the capital `İ` marks a Turkish prompt.
+const TURKISH_LETTER_PATTERN = /[çğıöşüÇĞÖŞÜİ]/u;
+
 // The map holds at most one entry for each countable word, about 41 000.
 export class WordCounter {
-  #countableWords;
+  #countableEnglishWords;
+  #countableTurkishOnlyWords;
+  #turkishOnlyStopWords;
   #usesByWord = new Map();
 
-  constructor(countableWords) {
-    this.#countableWords = countableWords;
+  constructor({ countableEnglishWords, countableTurkishOnlyWords, turkishOnlyStopWords }) {
+    this.#countableEnglishWords = countableEnglishWords;
+    this.#countableTurkishOnlyWords = countableTurkishOnlyWords;
+    this.#turkishOnlyStopWords = turkishOnlyStopWords;
   }
 
   count(prompt) {
-    for (const [, token] of prompt.matchAll(TOKEN_PATTERN)) {
-      if (token === undefined) {
-        continue;
-      }
+    const tokenForms = [...prompt.matchAll(TOKEN_PATTERN)]
+      .filter(([, token]) => token !== undefined)
+      .map(([, token]) => this.#toWordForms(token));
 
-      const word = this.#toWordForms(token).find((form) => this.#countableWords.has(form));
+    const isTurkish = this.#isTurkishPrompt(prompt, tokenForms);
+
+    for (const forms of tokenForms) {
+      const word = forms.find(
+        (form) =>
+          this.#countableEnglishWords.has(form) ||
+          (isTurkish && this.#countableTurkishOnlyWords.has(form)),
+      );
 
       if (word !== undefined) {
         this.#usesByWord.set(word, (this.#usesByWord.get(word) ?? 0) + 1);
       }
     }
+  }
+
+  // A capital token such as `KAPI` marks a Turkish prompt through its dotless form. The English
+  // capitals `TIP`, `KIT` and `SIN` have a Turkish dotless form too, so an English word never marks.
+  #isTurkishPrompt(prompt, tokenForms) {
+    return (
+      TURKISH_LETTER_PATTERN.test(prompt.normalize('NFKC')) ||
+      tokenForms.some(
+        ([form, dotlessForm]) =>
+          this.#turkishOnlyStopWords.has(form) ||
+          this.#turkishOnlyStopWords.has(dotlessForm) ||
+          (dotlessForm !== undefined &&
+            !this.#countableEnglishWords.has(form) &&
+            this.#countableTurkishOnlyWords.has(dotlessForm)),
+      )
+    );
   }
 
   // Turkish writes the capital of `ı` as `I`, so a token with `I` tries both small letters. A short

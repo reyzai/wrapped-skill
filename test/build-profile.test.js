@@ -1217,15 +1217,75 @@ test('counts a word of the Turkish list alone in each prompt with a Turkish lett
 test('counts a word of the Turkish list alone in a capital prompt with a dotless I word', async (context) => {
   const claudeConfigDir = await createTempDir(context);
 
-  await writePromptHistory(claudeConfigDir, ['KAPI', 'DEV ORTAMI KAPALI']);
+  await writePromptHistory(claudeConfigDir, ['KAPI', 'DEV ORTAMI KAPALI', 'ARTIK DEV REPO']);
+
+  const { claudeCode } = await buildProfile(claudeConfigDir);
+
+  assert.deepEqual(claudeCode.topWords, [
+    { uses: 2, word: 'dev' },
+    { uses: 1, word: 'artık' },
+    { uses: 1, word: 'kapalı' },
+    { uses: 1, word: 'kapı' },
+    { uses: 1, word: 'ortamı' },
+    { uses: 1, word: 'repo' },
+  ]);
+});
+
+test('counts a word of the Turkish list alone in a capital prompt with a dotless I marker word', async (context) => {
+  const claudeConfigDir = await createTempDir(context);
+
+  await writePromptHistory(claudeConfigDir, ['NASIL DEV REPO']);
 
   const { claudeCode } = await buildProfile(claudeConfigDir);
 
   assert.deepEqual(claudeCode.topWords, [
     { uses: 1, word: 'dev' },
-    { uses: 1, word: 'kapalı' },
-    { uses: 1, word: 'kapı' },
-    { uses: 1, word: 'ortamı' },
+    { uses: 1, word: 'repo' },
+  ]);
+});
+
+test('counts a word of the Turkish list alone in a prompt with a decomposed Turkish letter', async (context) => {
+  const claudeConfigDir = await createTempDir(context);
+
+  await writePromptHistory(claudeConfigDir, ['du\u0308zelt dev']);
+
+  const { claudeCode } = await buildProfile(claudeConfigDir);
+
+  assert.deepEqual(claudeCode.topWords, [
+    { uses: 1, word: 'dev' },
+    { uses: 1, word: 'düzelt' },
+  ]);
+});
+
+test('counts a word of the Turkish list alone only in a prompt with a Turkish marker word', async (context) => {
+  const claudeConfigDir = await createTempDir(context);
+
+  await writePromptHistory(claudeConfigDir, [
+    'az login then start the dev server',
+    'set ne flag on the dev repo',
+    'ama session: dev repo',
+    'o3 vs o dev repo',
+    'dev repo tam',
+    'replace var in the dev build',
+    'ask ben to review the dev repo',
+    'kim said the dev repo is broken',
+    'push eden branch to dev repo',
+    'the dev repo is ila ready',
+    'set mu to 0.5 in the dev config',
+    'set de locale for the dev repo',
+    'en dash in the dev repo',
+    'da team dev repo',
+    'ya dev repo',
+    'dev ve repo',
+    'bu dev repo',
+  ]);
+
+  const { claudeCode } = await buildProfile(claudeConfigDir);
+  const turkishOnlyWords = claudeCode.topWords.filter(({ word }) => ['dev', 'repo'].includes(word));
+
+  assert.deepEqual(turkishOnlyWords, [
+    { uses: 2, word: 'dev' },
+    { uses: 2, word: 'repo' },
   ]);
 });
 

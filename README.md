@@ -217,7 +217,7 @@ A countable word passes four checks:
 - Neither stop word list holds it.
 - The quote scrub keeps it as it is. Thus a password word, such as `secret`, `token`, `pass` or `pin`, never counts.
 
-Some code words are in the Turkish list only, such as `dev`, `repo`, `web` and `online`. So a word that only the Turkish list holds counts only in a Turkish prompt. A prompt is Turkish when it holds a Turkish letter, `ç`, `ğ`, `ı`, `ö`, `ş`, `ü` or the capital `İ`, or a Turkish stop word. It is also Turkish when a capital token reads as a Turkish word with `ı`, such as `KAPI`, and not as an English word, such as `TIP` or `KIT`. The script decides for each prompt. A capital `I` alone never marks a Turkish prompt. A Turkish stop word that an English list also holds, such as `on`, `her` or `nice`, does not mark a Turkish prompt.
+Some code words are in the Turkish list only, such as `dev`, `repo`, `web` and `online`. So a word that only the Turkish list holds counts only in a Turkish prompt. A prompt is Turkish when it holds a Turkish letter, `ç`, `ğ`, `ı`, `ö`, `ş`, `ü` or the capital `İ`, or a Turkish marker word. It is also Turkish when a capital token reads as a Turkish word with `ı`, such as `KAPI`, and not as an English word, such as `TIP` or `KIT`. The script decides for each prompt. A capital `I` alone never marks a Turkish prompt. A marker word is a frequent Turkish stop word that no English list holds, with no Turkish letter but `ı`, such as `ve`, `bu`, `bir`, `ile`, `gibi` or `nasıl`. `top-words.mjs` holds the 21 marker words. Other Turkish stop words, such as `az`, `ben`, `var` or `de`, also occur in English dev prompts, as in `az login` or `replace var`. So they do not mark a Turkish prompt.
 
 The lists are in `skills/wrapped/words/`. A test keeps each file under 512 KiB, because the skill installs them.
 
@@ -236,8 +236,8 @@ A word in another language than English or Turkish never counts, although the ph
 | --- | --- |
 | A common word that is also the name of a person, a company or a project passes, such as `bill`, `apple` or `atlas`. The proper names of SCOWL up to size 50 match 304 words of the list, such as `branch`, `case` and `best`. | The consent text says that common words that are also names can upload. The list holds no word that is only a name. |
 | A word in a language other than English or Turkish never counts. | None needed. The scene shows fewer words. |
-| A Turkish prompt with no Turkish letter and no Turkish stop word, such as `testleri duzelt`, counts only its English words. | Most Turkish prompts hold a Turkish letter or a stop word such as `bu`, `ve` or `bir`. |
-| A German or French prompt with `ö`, `ü` or `ç`, or an English prompt with a Turkish stop word such as `var`, `de` or `en`, counts the words that only the Turkish list holds. | The script decides for each prompt, so only that prompt counts them. |
+| A Turkish prompt with no Turkish letter and no marker word, such as `testleri duzelt` or `dev repo tam`, counts only its English words. | Most Turkish prompts hold a Turkish letter or a marker word such as `bu`, `ve` or `bir`. |
+| A German or French prompt with `ö`, `ü` or `ç` counts the words that only the Turkish list holds. | The script decides for each prompt, so only that prompt counts them. |
 | Turkish adds endings to a word, so `test`, `testi` and `testleri` count as three words. Only the forms that a list holds count. | The lists hold the frequent forms. The scene shows the form that the developer typed most. |
 | The Turkish list holds dictionary words that are also names, such as `deniz`, `toprak` or `umut`. | The consent text says that common words that are also names can upload. The list holds no word that is only a name. |
 | A word of a path with a space in it, or a word in a code span, counts. | It is a common English word. |

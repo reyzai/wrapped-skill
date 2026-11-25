@@ -29,10 +29,24 @@ async function readWordList(fileName) {
   return words;
 }
 
+// English dev prompts hold these short Turkish stop words too, as in `az login` or `replace var`.
+const AMBIGUOUS_TURKISH_STOP_WORDS = new Set([
+  'az',
+  'o',
+  'ne',
+  'de',
+  'en',
+  'da',
+  'ya',
+  'var',
+  'ama',
+  'tam',
+]);
+
 // A word counts only when a common word list holds it, no stop word list does, and the quote scrub
 // keeps it as it is. Thus a name that is no common word never counts, and neither does a password
-// word.
-export async function readCountableWordSets() {
+// word. The third set holds the Turkish stop words that mark a prompt as Turkish.
+export async function readWordSets() {
   const englishStopWords = await readWordList('stop-words.txt');
   const turkishStopWords = await readWordList('stop-words-tr.txt');
   const englishCommonWords = await readWordList('common-words.txt');
@@ -53,7 +67,11 @@ export async function readCountableWordSets() {
       [...turkishCommonWords].filter((word) => isCountable(word) && !englishCommonWords.has(word)),
     ),
     // The Turkish stop word list also holds English words, such as `on`, `her` and `nice`.
-    turkishOnlyStopWords: new Set([...turkishStopWords].filter((word) => !isEnglish(word))),
+    turkishOnlyStopWords: new Set(
+      [...turkishStopWords].filter(
+        (word) => !isEnglish(word) && !AMBIGUOUS_TURKISH_STOP_WORDS.has(word),
+      ),
+    ),
   };
 }
 
@@ -99,6 +117,7 @@ export class WordCounter {
   // capitals `TIP`, `KIT` and `SIN` have a Turkish dotless form too, so an English word never marks.
   #isTurkishPrompt(prompt, tokenForms) {
     return (
+      // A prompt can arrive decomposed (NFD), so `u` and U+0308 must compose to `ü` before the test.
       TURKISH_LETTER_PATTERN.test(prompt.normalize('NFKC')) ||
       tokenForms.some(
         ([form, dotlessForm]) =>

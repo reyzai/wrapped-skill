@@ -1217,15 +1217,72 @@ test('counts a word of the Turkish list alone in each prompt with a Turkish lett
 test('counts a word of the Turkish list alone in a capital prompt with a dotless I word', async (context) => {
   const claudeConfigDir = await createTempDir(context);
 
-  await writePromptHistory(claudeConfigDir, ['KAPI', 'DEV ORTAMI KAPALI']);
+  await writePromptHistory(claudeConfigDir, ['KAPI', 'DEV ORTAMI KAPALI', 'ARTIK DEV REPO']);
+
+  const { claudeCode } = await buildProfile(claudeConfigDir);
+
+  assert.deepEqual(claudeCode.topWords, [
+    { uses: 2, word: 'dev' },
+    { uses: 1, word: 'artık' },
+    { uses: 1, word: 'kapalı' },
+    { uses: 1, word: 'kapı' },
+    { uses: 1, word: 'ortamı' },
+    { uses: 1, word: 'repo' },
+  ]);
+});
+
+test('counts a word of the Turkish list alone in a capital prompt with a dotless I stop word', async (context) => {
+  const claudeConfigDir = await createTempDir(context);
+
+  await writePromptHistory(claudeConfigDir, ['NASIL DEV REPO']);
 
   const { claudeCode } = await buildProfile(claudeConfigDir);
 
   assert.deepEqual(claudeCode.topWords, [
     { uses: 1, word: 'dev' },
-    { uses: 1, word: 'kapalı' },
-    { uses: 1, word: 'kapı' },
-    { uses: 1, word: 'ortamı' },
+    { uses: 1, word: 'repo' },
+  ]);
+});
+
+test('counts a word of the Turkish list alone in a prompt with a decomposed Turkish letter', async (context) => {
+  const claudeConfigDir = await createTempDir(context);
+
+  await writePromptHistory(claudeConfigDir, ['du\u0308zelt dev']);
+
+  const { claudeCode } = await buildProfile(claudeConfigDir);
+
+  assert.deepEqual(claudeCode.topWords, [
+    { uses: 1, word: 'dev' },
+    { uses: 1, word: 'düzelt' },
+  ]);
+});
+
+test('counts no word of the Turkish list alone in a prompt whose only Turkish stop word is short and English-looking', async (context) => {
+  const claudeConfigDir = await createTempDir(context);
+
+  await writePromptHistory(claudeConfigDir, [
+    'az login then start the dev server',
+    'set ne flag on the dev repo',
+    'ama session: dev repo',
+    'o3 vs o dev repo',
+    'dev repo tam',
+    'replace var in the dev build',
+    'dev ve repo',
+    'bu dev repo',
+  ]);
+
+  const { claudeCode } = await buildProfile(claudeConfigDir);
+
+  assert.deepEqual(claudeCode.topWords, [
+    { uses: 2, word: 'dev' },
+    { uses: 2, word: 'repo' },
+    { uses: 1, word: 'build' },
+    { uses: 1, word: 'flag' },
+    { uses: 1, word: 'replace' },
+    { uses: 1, word: 'server' },
+    { uses: 1, word: 'session' },
+    { uses: 1, word: 'set' },
+    { uses: 1, word: 'start' },
   ]);
 });
 

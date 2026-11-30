@@ -364,6 +364,22 @@ test('buckets the prompts by the hour of the local time zone', async () => {
   );
 });
 
+test('counts the prompts on each weekday of the local time zone, Monday first', async (context) => {
+  const claudeConfigDir = await createTempDir(context);
+
+  // In Istanbul, the first prompt is on Sunday at 23:30 and the second on Monday at 00:30. Both
+  // fall on Sunday in UTC.
+  const entries = ['2026-10-04T20:30:00Z', '2026-10-04T21:30:00Z'].map((typedAt) =>
+    JSON.stringify({ display: 'fix the cart', timestamp: Date.parse(typedAt) }),
+  );
+
+  await writeFile(join(claudeConfigDir, 'history.jsonl'), `${entries.join('\n')}\n`);
+
+  const { claudeCode } = await buildProfile(claudeConfigDir);
+
+  assert.deepEqual(claudeCode.promptsByWeekday, [1, 0, 0, 0, 0, 0, 1]);
+});
+
 test('spans the prompt history and the transcripts in two periods', async () => {
   const { claudeCode } = await buildProfile(`${FIXTURES}history`);
 
@@ -724,6 +740,7 @@ test('counts the Codex CLI prompts and active days by the Claude Code rules', as
     codex.promptsByHour,
     [1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1, 1, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0],
   );
+  assert.deepEqual(codex.promptsByWeekday, [0, 0, 0, 2, 0, 1, 1]);
 });
 
 test('spans the Codex CLI prompt history and the session files in two periods', async () => {

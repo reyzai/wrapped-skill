@@ -27,7 +27,7 @@ import {
 import { readWordSets, WordCounter } from './top-words.mjs';
 
 // The `$id` of `schema/profile.schema.json` holds the same version.
-export const SCHEMA_VERSION = '1.6.0';
+export const SCHEMA_VERSION = '1.7.0';
 
 // The schema holds the same cap.
 export const MAX_OWNER_NAME_LENGTH = 100;
@@ -66,6 +66,7 @@ export const OTHER_MODELS = 'other';
 const MAX_DISTINCT_NAMES = 1000;
 
 const HOURS_PER_DAY = 24;
+const DAYS_PER_WEEK = 7;
 const MS_PER_SECOND = 1000;
 
 // Two records of a session less than 15 minutes apart mark active time between them. WakaTime
@@ -257,6 +258,7 @@ class PromptTally {
   // One entry for each local day with a prompt.
   #days = new Set();
   #promptsByHour = Array.from({ length: HOURS_PER_DAY }, () => 0);
+  #promptsByWeekday = Array.from({ length: DAYS_PER_WEEK }, () => 0);
   #prompts = 0;
   #range = new TimeRange();
   #promptHashes = new Set();
@@ -283,6 +285,8 @@ class PromptTally {
 
     this.#prompts += 1;
     this.#promptsByHour[typedAt.getHours()] += 1;
+    // `getDay` starts at Sunday. The payload starts at Monday.
+    this.#promptsByWeekday[(typedAt.getDay() + DAYS_PER_WEEK - 1) % DAYS_PER_WEEK] += 1;
     this.#days.add(typedAt.toDateString());
     this.#promptsWithPlease += Number(hasPlease(text));
     this.#promptsWithThanks += Number(hasThanks(text));
@@ -295,6 +299,7 @@ class PromptTally {
       prompts: this.#prompts,
       activeDays: this.#days.size,
       promptsByHour: this.#promptsByHour,
+      promptsByWeekday: this.#promptsByWeekday,
     };
   }
 

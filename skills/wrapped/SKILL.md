@@ -31,7 +31,7 @@ Run no command and read no file before the developer answers. Show this text as 
 > It uploads only:
 >
 > - Your global git user name (`git config --global user.name`). The story shows it.
-> - For each agent, counts: sessions, prompts, active days, prompts in each hour of the day, and tokens by kind.
+> - For each agent, counts: sessions, prompts, active days, prompts in each hour of the day, prompts on each day of the week, and tokens by kind.
 > - For each agent, the active hours of all sessions and of the longest session.
 > - The number of days with a prompt to any agent.
 > - For each agent, the first and the last day of its history.

@@ -508,6 +508,26 @@ test('ranks the shell commands and the edited files of the Claude Code tool call
   });
 });
 
+test("leaves the agents' helper commands out of the shell commands", async (context) => {
+  const claudeConfigDir = await createTempDir(context);
+
+  const calls = toToolCalls('msg-1', [
+    ['toolu_1', 'Bash', { command: 'grep -rn total src && cat src/cart.ts' }],
+    ['toolu_2', 'Bash', { command: "sed -i 's/a/b/' src/cart.ts; echo done; ls -la" }],
+    ['toolu_3', 'Bash', { command: 'python3 -m pytest && rg cart' }],
+  ]);
+
+  await writeTranscript(claudeConfigDir, 'helpers', [calls]);
+
+  const { claudeCode } = await buildProfile(claudeConfigDir);
+
+  assert.deepEqual(claudeCode.shellCommands, {
+    distinctNames: 1,
+    top: [{ name: 'python3', uses: 1 }],
+    uses: 1,
+  });
+});
+
 test('counts a tool call that a forked subagent copies once', async () => {
   const { claudeCode } = await buildProfile(`${FIXTURES}history`);
 
@@ -916,12 +936,9 @@ test('ranks the shell commands and the edited files of the Codex CLI items', asy
   const { codex } = await buildProfile(MISSING, codexHome);
 
   assert.deepEqual(codex.shellCommands, {
-    distinctNames: 2,
-    top: [
-      { name: 'pnpm test', uses: 2 },
-      { name: 'rg', uses: 1 },
-    ],
-    uses: 3,
+    distinctNames: 1,
+    top: [{ name: 'pnpm test', uses: 2 }],
+    uses: 2,
   });
   assert.deepEqual(codex.editedFiles, {
     distinctNames: 2,

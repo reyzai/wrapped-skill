@@ -264,6 +264,8 @@ Each agent block holds `shellCommands` and `editedFiles`. Both come from the too
 9. Stop at `case`. Its patterns end with `)`, so they would read as commands.
 10. For a runner, add the next word when it is in the runner's fixed list of subcommands, as in `pnpm test`, `git push` or `npm run`. Any other next word, such as a package script, a make target, a package or a git alias, is project text. Then the runner stands alone, as in `pnpm` or `make`.
 
+`build-profile.mjs` then leaves out the helper commands that a coding agent runs on its own to read and edit files, such as `grep`, `cat`, `sed` and `ls`. They say little about the work of the person. `HELPER_COMMANDS` in `shell-commands.mjs` holds the list. Interpreters and runners, such as `python3`, `node`, `npx`, `pnpm` and `direnv`, count.
+
 The runners are `brew`, `bun`, `bundle`, `cargo`, `deno`, `docker`, `dotnet`, `gh`, `git`, `go`, `kubectl`, `npm`, `pip`, `pip3`, `pnpm`, `terraform`, `tofu`, `turbo`, `uv` and `yarn`. `shell-commands.mjs` holds the subcommands of each. `npx`, `bunx` and `uvx` keep no next word, because it is a package name. The schema holds the shape of a name only: each word matches `[a-z0-9][a-z0-9._-]{0,31}`.
 
 ### The file name

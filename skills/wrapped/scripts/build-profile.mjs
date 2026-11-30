@@ -19,7 +19,11 @@ import {
 import { hasAbsolutelyRight, hasApology, hasPlease, hasSwearWord, hasThanks } from './phrases.mjs';
 import { describeSample, PickError, pickQuotes, readQuoteSample } from './quotes.mjs';
 import { hasKeyShape, isControlCharacter } from './scrub-quote.mjs';
-import { listShellCommandNames, SHELL_COMMAND_PATTERN } from './shell-commands.mjs';
+import {
+  HELPER_COMMANDS,
+  listShellCommandNames,
+  SHELL_COMMAND_PATTERN,
+} from './shell-commands.mjs';
 import { readWordSets, WordCounter } from './top-words.mjs';
 
 // The `$id` of `schema/profile.schema.json` holds the same version.
@@ -487,7 +491,9 @@ class ToolCallTally {
 
   countShellCommand(script) {
     for (const name of listShellCommandNames(script)) {
-      this.#shellCommands.count(name);
+      if (!HELPER_COMMANDS.has(name)) {
+        this.#shellCommands.count(name);
+      }
     }
   }
 

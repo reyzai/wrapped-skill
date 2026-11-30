@@ -197,6 +197,17 @@ const KNOWN_PROGRAMS = new Set([
     .split(/\s+/u),
 ]);
 
+// A coding agent runs these on its own to read and edit files. They say little about the work of
+// the person, so they do not count. Add a new helper here.
+export const HELPER_COMMANDS = new Set(
+  `
+    grep rg cat head tail sed awk echo printf ls find cd pwd wc sort uniq cut tr xargs which file
+    stat mkdir touch cp mv rm chmod test true sleep
+  `
+    .trim()
+    .split(/\s+/u),
+);
+
 const BLANKS = new Set([' ', '\t', '\r']);
 const QUOTES = new Set(["'", '"', '`']);
 const SEPARATORS = new Set([';', '&', '|', '\n', '(', ')']);

@@ -40,7 +40,8 @@ Each agent has its own block in the payload: `claudeCode` and `codex`. The block
 #### Claude Code
 
 - Two sources feed the block. Each group of numbers carries the period of its source.
-- `history.jsonl` gives `prompts`, `activeDays`, `promptsByHour`, `commands`, `repeatedPrompts`, the `promptsWith…` counts and `topWords`. `promptHistoryPeriod` covers them.
+- `history.jsonl` gives `prompts`, `activeDays`, `promptsByHour`, `promptsByWeekday`, `commands`, `repeatedPrompts`, the `promptsWith…` counts and `topWords`. `promptHistoryPeriod` covers them.
+- `promptsByHour` and `promptsByWeekday` use the local time zone of the machine. A local day starts at midnight. `promptsByWeekday` holds seven counts, Monday first.
 - The transcripts give `sessions`, `activeHours`, `longestSessionHours`, `tokens`, `skills`, `models`, `shellCommands`, `editedFiles`, `stops` and `agentPhrases`. `transcriptPeriod` covers them.
 - A prompt is a typed line. A slash command with text after it counts as a command and as a prompt. A bare slash command, such as `/clear`, counts as a command only. Bash mode input (`!`) and a bare `exit` or `quit`, in any case, count as neither.
 - A skill use is a slash command that the developer typed and that starts a skill. A transcript shows it as a command record in the main thread, followed by a meta record that starts with `Base directory for this skill`.
@@ -71,7 +72,7 @@ Each agent has its own block in the payload: `claudeCode` and `codex`. The block
 
 The Codex numbers have the Claude Code definitions. Only the records differ.
 
-- `history.jsonl` gives `prompts`, `activeDays` and `promptsByHour`. `promptHistoryPeriod` covers them. Each record holds `text` and `ts`, in seconds. The rules for a prompt are the Claude Code rules.
+- `history.jsonl` gives `prompts`, `activeDays`, `promptsByHour` and `promptsByWeekday`. `promptHistoryPeriod` covers them. Each record holds `text` and `ts`, in seconds. The rules for a prompt are the Claude Code rules.
 - The session files, `sessions/YYYY/MM/DD/rollout-*.jsonl`, give `sessions`, `activeHours`, `longestSessionHours`, `tokens`, `models`, `shellCommands` and `editedFiles`. `transcriptPeriod` covers them.
 - A session is a root thread with at least one model response of its own. A subagent thread, such as a spawned agent or a guardian review, has its own file. So has an internal thread, such as a memory consolidation. Its first `session_meta` record names a `subagent` or an `internal` source. Its tokens and models count, but it is no session of its own.
 - Sessions from the terminal, from the IDE extension and from `codex exec` all count. They share the `sessions/` folder.
@@ -85,7 +86,7 @@ The Codex numbers have the Claude Code definitions. Only the records differ.
 
 `schema/profile.schema.json` defines the payload. Its `$id` and the `schemaVersion` field hold the same version.
 
-- Each new field needs a new version in the `$id`, such as `1.1.0`. The quotes and the counts of stops, phrases and words came in `1.3.0`. The top words and the active hours came in `1.4.0`. The count of typed skills only, the shell commands and the edited files came in `1.5.0`. The Turkish letters in a top word, and the phrase counts in six languages, came in `1.6.0`.
+- Each new field needs a new version in the `$id`, such as `1.1.0`. The quotes and the counts of stops, phrases and words came in `1.3.0`. The top words and the active hours came in `1.4.0`. The count of typed skills only, the shell commands and the edited files came in `1.5.0`. The Turkish letters in a top word, and the phrase counts in six languages, came in `1.6.0`. The prompts on each weekday, `promptsByWeekday`, came in `1.7.0`.
 - A new field in a minor version is optional, so an older payload stays valid.
 - Until launch, our own site is the only reader. So a field that becomes optional, such as `claudeCode` in `1.2.0`, is a minor version. So is a field that changes meaning, such as `skills` in `1.5.0`. After launch, each of them needs a new major version.
 - In the new schema, the `schemaVersion` `const` becomes an `enum` of every accepted version.
@@ -263,6 +264,8 @@ Each agent block holds `shellCommands` and `editedFiles`. Both come from the too
 8. The program is the next word. It must be in the fixed list of well-known public programs in `shell-commands.mjs`: shells, common Unix tools, the runners, language tools, cloud CLIs, package managers and editors, about 250 names. Any other program drops: a project CLI such as `acme-cli`, a script such as `./scripts/deploy.sh`, a shell function, a shell keyword or builtin such as `cd` or `export`, a value, an IP address or a key.
 9. Stop at `case`. Its patterns end with `)`, so they would read as commands.
 10. For a runner, add the next word when it is in the runner's fixed list of subcommands, as in `pnpm test`, `git push` or `npm run`. Any other next word, such as a package script, a make target, a package or a git alias, is project text. Then the runner stands alone, as in `pnpm` or `make`.
+
+`build-profile.mjs` then leaves out the helper commands that a coding agent runs on its own to read and edit files, such as `grep`, `cat`, `sed` and `ls`. They say little about the work of the person. `HELPER_COMMANDS` in `shell-commands.mjs` holds the list. Interpreters and runners, such as `python3`, `node`, `npx`, `pnpm` and `direnv`, count.
 
 The runners are `brew`, `bun`, `bundle`, `cargo`, `deno`, `docker`, `dotnet`, `gh`, `git`, `go`, `kubectl`, `npm`, `pip`, `pip3`, `pnpm`, `terraform`, `tofu`, `turbo`, `uv` and `yarn`. `shell-commands.mjs` holds the subcommands of each. `npx`, `bunx` and `uvx` keep no next word, because it is a package name. The schema holds the shape of a name only: each word matches `[a-z0-9][a-z0-9._-]{0,31}`.
 

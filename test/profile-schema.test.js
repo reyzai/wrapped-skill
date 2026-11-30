@@ -42,6 +42,7 @@ const PROFILE = {
     promptHistoryPeriod: { end: '2026-10-03', start: '2026-09-30' },
     prompts: 4,
     promptsByHour: [1, 0, 0, 0, 0, 0, 0, 0, 0, 2, 0, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0],
+    promptsByWeekday: [0, 1, 2, 1, 0, 0, 0],
     sessions: 2,
     activeHours: 3.5,
     longestSessionHours: 2.4,
@@ -86,6 +87,7 @@ const PROFILE = {
     promptHistoryPeriod: { end: '2026-10-04', start: '2026-10-01' },
     prompts: 3,
     promptsByHour: [1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0],
+    promptsByWeekday: [0, 0, 0, 2, 1, 0, 0],
     sessions: 2,
     activeHours: 1.2,
     longestSessionHours: 0.7,
@@ -95,7 +97,7 @@ const PROFILE = {
     editedFiles: { distinctNames: 1, top: [{ name: 'README.md', uses: 1 }], uses: 1 },
   },
   ownerName: 'Ada Lovelace',
-  schemaVersion: '1.5.0',
+  schemaVersion: '1.7.0',
 };
 
 const FIELDS_ADDED_IN_1_3_0 = [
@@ -111,6 +113,8 @@ const FIELDS_ADDED_IN_1_3_0 = [
 const FIELDS_ADDED_IN_1_4_0 = ['topWords', 'activeHours', 'longestSessionHours'];
 
 const FIELDS_ADDED_IN_1_5_0 = ['shellCommands', 'editedFiles'];
+
+const FIELDS_ADDED_IN_1_7_0 = ['promptsByWeekday'];
 
 function withoutFields(block, fields) {
   return Object.fromEntries(Object.entries(block).filter(([field]) => !fields.includes(field)));
@@ -144,6 +148,31 @@ function withSkillName(name) {
 
 test('accepts a complete profile', () => {
   assert.ok(validate(PROFILE), JSON.stringify(validate.errors));
+});
+
+test('accepts a 1.6.0 profile with no weekday counts', () => {
+  const claudeCode = withoutFields(PROFILE.claudeCode, FIELDS_ADDED_IN_1_7_0);
+  const codex = withoutFields(PROFILE.codex, FIELDS_ADDED_IN_1_7_0);
+
+  assert.ok(
+    validate({ ...PROFILE, claudeCode, codex, schemaVersion: '1.6.0' }),
+    JSON.stringify(validate.errors),
+  );
+});
+
+test('refuses weekday counts that are not seven counts', () => {
+  const values = [
+    [1, 2, 3, 4, 5, 6],
+    [1, 2, 3, 4, 5, 6, 7, 8],
+    [1, 2, 3, -1, 5, 6, 7],
+    [1, 2, 3, 0.5, 5, 6, 7],
+  ];
+
+  for (const promptsByWeekday of values) {
+    const codex = { ...PROFILE.codex, promptsByWeekday };
+
+    assert.equal(validate({ ...PROFILE, codex }), false, JSON.stringify(promptsByWeekday));
+  }
 });
 
 test('accepts a 1.4.0 profile with no shell commands and no edited files', () => {

@@ -31,12 +31,12 @@ Run no command and read no file before the developer answers. Show this text as 
 > It uploads only:
 >
 > - Your global git user name (`git config --global user.name`). The story shows it.
-> - For each agent, counts: sessions, prompts, active days, prompts in each hour of the day, and tokens by kind.
+> - For each agent, counts: sessions, prompts, active days, prompts in each hour of the day, prompts on each day of the week, and tokens by kind.
 > - For each agent, the active hours of all sessions and of the longest session.
 > - The number of days with a prompt to any agent.
 > - For each agent, the first and the last day of its history.
 > - The names of your ten most used Claude Code skills and slash commands, as you typed them, with their counts.
-> - For each agent, the ten shell commands it ran most, with their counts. Only well-known public tools count, such as `git push` or `pnpm test`. No path, argument, value or URL uploads.
+> - For each agent, the ten shell commands it ran most, with their counts. Only well-known public tools count, such as `git push` or `pnpm test`. The helpers that the agent runs on its own to read and edit files, such as `grep` or `cat`, do not count. No path, argument, value or URL uploads.
 > - For each agent, the names of the ten files it edited most, with their counts. A file name uploads with no folder. A name that looks like a secret file, such as `.env` or `server.pem`, does not upload. A file name can hold a project name. You see the top file names only in the story, after the upload.
 > - For each agent, the names of its ten most used models, with their counts. A model name uploads only when it starts with `claude-`, `gpt-`, `chatgpt-`, `codex-` or `o` and a digit. Every other model name uploads as `other`.
 > - For Claude Code, counts of repeated prompts, and of prompts that say "please", "thanks" or a swear word.

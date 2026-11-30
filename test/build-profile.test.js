@@ -364,6 +364,22 @@ test('buckets the prompts by the hour of the local time zone', async () => {
   );
 });
 
+test('counts the prompts on each weekday of the local time zone, Monday first', async (context) => {
+  const claudeConfigDir = await createTempDir(context);
+
+  // In Istanbul, the first prompt is on Sunday at 23:30 and the second on Monday at 00:30. Both
+  // fall on Sunday in UTC.
+  const entries = ['2026-10-04T20:30:00Z', '2026-10-04T21:30:00Z'].map((typedAt) =>
+    JSON.stringify({ display: 'fix the cart', timestamp: Date.parse(typedAt) }),
+  );
+
+  await writeFile(join(claudeConfigDir, 'history.jsonl'), `${entries.join('\n')}\n`);
+
+  const { claudeCode } = await buildProfile(claudeConfigDir);
+
+  assert.deepEqual(claudeCode.promptsByWeekday, [1, 0, 0, 0, 0, 0, 1]);
+});
+
 test('spans the prompt history and the transcripts in two periods', async () => {
   const { claudeCode } = await buildProfile(`${FIXTURES}history`);
 
@@ -505,6 +521,26 @@ test('ranks the shell commands and the edited files of the Claude Code tool call
     distinctNames: 1,
     top: [{ name: 'cart.ts', uses: 2 }],
     uses: 2,
+  });
+});
+
+test("leaves the agents' helper commands out of the shell commands", async (context) => {
+  const claudeConfigDir = await createTempDir(context);
+
+  const calls = toToolCalls('msg-1', [
+    ['toolu_1', 'Bash', { command: 'grep -rn total src && cat src/cart.ts' }],
+    ['toolu_2', 'Bash', { command: "sed -i 's/a/b/' src/cart.ts; echo done; ls -la" }],
+    ['toolu_3', 'Bash', { command: 'python3 -m pytest && rg cart' }],
+  ]);
+
+  await writeTranscript(claudeConfigDir, 'helpers', [calls]);
+
+  const { claudeCode } = await buildProfile(claudeConfigDir);
+
+  assert.deepEqual(claudeCode.shellCommands, {
+    distinctNames: 1,
+    top: [{ name: 'python3', uses: 1 }],
+    uses: 1,
   });
 });
 
@@ -704,6 +740,7 @@ test('counts the Codex CLI prompts and active days by the Claude Code rules', as
     codex.promptsByHour,
     [1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1, 1, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0],
   );
+  assert.deepEqual(codex.promptsByWeekday, [0, 0, 0, 2, 0, 1, 1]);
 });
 
 test('spans the Codex CLI prompt history and the session files in two periods', async () => {
@@ -916,12 +953,9 @@ test('ranks the shell commands and the edited files of the Codex CLI items', asy
   const { codex } = await buildProfile(MISSING, codexHome);
 
   assert.deepEqual(codex.shellCommands, {
-    distinctNames: 2,
-    top: [
-      { name: 'pnpm test', uses: 2 },
-      { name: 'rg', uses: 1 },
-    ],
-    uses: 3,
+    distinctNames: 1,
+    top: [{ name: 'pnpm test', uses: 2 }],
+    uses: 2,
   });
   assert.deepEqual(codex.editedFiles, {
     distinctNames: 2,

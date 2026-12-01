@@ -32,7 +32,7 @@ The [skills CLI](https://github.com/vercel-labs/skills) installs it for Claude C
 Then ask your agent for your Wrapped, in the terminal or in the desktop app. You can also start the skill by its name: `/wrapped` in Claude Code, `$wrapped` in Codex.
 
 1. **Consent.** The agent shows what the skill reads and uploads, and waits for your answer.
-2. **Chat exports.** The agent asks for the zip file of a claude.ai or ChatGPT data export. This step is optional.
+2. **Chat exports.** The agent asks for the zip file of a claude.ai or ChatGPT data export. This step is optional. An export can take a long time to come, so you can go on without it and run the skill again later.
 3. **Quotes.** The script picks at most 20 candidate quotes from your Claude prompts, and masks them. The agent picks at most 10 of them. It skips each one with code, a name or anything private.
 4. **Upload.** The script counts your history and uploads the profile. Just before this run, the agent unzips each chat export into a temporary folder. It deletes that folder after the last run, or at any stop before it.
 5. **Story.** The agent shows the link to your story. Run the skill again later to update the story at the same link.
@@ -54,7 +54,7 @@ Then ask your agent for your Wrapped, in the terminal or in the desktop app. You
 | A claude.ai or ChatGPT data export, only when you give one | `conversations.json`, or its numbered parts such as `conversations-000.json` |
 | git | Your global user name, `git config --global user.name` |
 
-The script reads no other file of these folders or of the export. To get a data export, ask for it in the app. It comes by email as a zip file.
+The script reads no other file of these folders or of the export. To get a data export, ask for it in the app. It comes by email. claude.ai can send a list of download links: download only the `conversations` files, while you are signed in.
 
 - claude.ai: **Settings > Privacy > Export data**.
 - ChatGPT: **Settings > Data controls > Export data**.

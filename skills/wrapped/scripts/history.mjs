@@ -1,5 +1,7 @@
 import { createHash } from 'node:crypto';
 import { createReadStream } from 'node:fs';
+import { readdir, stat } from 'node:fs/promises';
+import { join } from 'node:path';
 import { pipeline } from 'node:stream';
 import zlib from 'node:zlib';
 
@@ -11,7 +13,7 @@ const NEWLINE = 0x0a;
 export const COMMAND_PATTERN = /^\/([A-Za-z0-9][\w.:-]*)(?:\s+([\s\S]*))?$/u;
 const BASH_MODE_PREFIX = '!';
 const EXIT_COMMAND_PATTERN = /^\s*(?:exit|quit)\s*$/iu;
-const BYTE_ORDER_MARK = '\uFEFF';
+export const BYTE_ORDER_MARK = '\uFEFF';
 
 // A record time outside the years 2000 to 9998 shows no valid day, so the site would refuse the
 // profile. The end leaves a day of margin, because a time zone can move a day into the next year.
@@ -47,38 +49,10 @@ function isBrokenFrame(error) {
   return error.code === 'Z_BUF_ERROR' || String(error.code).startsWith('ZSTD_error_');
 }
 
-export async function* readLines(path) {
-  let pieces = [];
-  let pendingBytes = 0;
-
+// A file that the reader cannot open gives no chunks, and a broken frame gives no more.
+export async function* readChunks(path) {
   try {
-    for await (const chunk of openPlainOrZstdFile(path)) {
-      let start = 0;
-      let end = chunk.indexOf(NEWLINE);
-
-      while (end !== -1) {
-        if (pendingBytes + end - start <= MAX_LINE_BYTES) {
-          pieces.push(chunk.subarray(start, end));
-
-          yield Buffer.concat(pieces).toString('utf8');
-        }
-
-        pieces = [];
-        pendingBytes = 0;
-        start = end + 1;
-        end = chunk.indexOf(NEWLINE, start);
-      }
-
-      const rest = chunk.subarray(start);
-
-      pendingBytes += rest.length;
-
-      if (pendingBytes > MAX_LINE_BYTES) {
-        pieces = [];
-      } else {
-        pieces.push(rest);
-      }
-    }
+    yield* openPlainOrZstdFile(path);
   } catch (error) {
     if (SKIPPED_READ_ERRORS.has(error.code) || isBrokenFrame(error)) {
       return;
@@ -86,9 +60,76 @@ export async function* readLines(path) {
 
     throw error;
   }
+}
+
+export async function* readLines(path) {
+  let pieces = [];
+  let pendingBytes = 0;
+
+  for await (const chunk of readChunks(path)) {
+    let start = 0;
+    let end = chunk.indexOf(NEWLINE);
+
+    while (end !== -1) {
+      if (pendingBytes + end - start <= MAX_LINE_BYTES) {
+        pieces.push(chunk.subarray(start, end));
+
+        yield Buffer.concat(pieces).toString('utf8');
+      }
+
+      pieces = [];
+      pendingBytes = 0;
+      start = end + 1;
+      end = chunk.indexOf(NEWLINE, start);
+    }
+
+    const rest = chunk.subarray(start);
+
+    pendingBytes += rest.length;
+
+    if (pendingBytes > MAX_LINE_BYTES) {
+      pieces = [];
+    } else {
+      pieces.push(rest);
+    }
+  }
 
   if (pendingBytes > 0 && pendingBytes <= MAX_LINE_BYTES) {
     yield Buffer.concat(pieces).toString('utf8');
+  }
+}
+
+// A synced history can link a transcript or a folder. The entry then takes the type of its target.
+// A broken link is neither a file nor a folder, so the walk skips it.
+async function followLink(directory, entry) {
+  if (!entry.isSymbolicLink()) {
+    return entry;
+  }
+
+  try {
+    const target = await stat(join(directory, entry.name));
+
+    return {
+      isDirectory: () => target.isDirectory(),
+      isFile: () => target.isFile(),
+      name: entry.name,
+    };
+  } catch {
+    return entry;
+  }
+}
+
+export async function listEntries(directory) {
+  try {
+    const entries = await readdir(directory, { withFileTypes: true });
+
+    return await Promise.all(entries.map((entry) => followLink(directory, entry)));
+  } catch (error) {
+    if (SKIPPED_READ_ERRORS.has(error.code)) {
+      return [];
+    }
+
+    throw error;
   }
 }
 

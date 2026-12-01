@@ -33,12 +33,16 @@ test('the consent text names the shell commands and the edited files', async () 
   assert.match(consent, /ten files it edited most/);
 });
 
-test('the skill deletes each unzipped export after the run', async () => {
+test('the upload step names the export flags and the delete rule for each temporary folder', async () => {
   const skill = await readFile(new URL('../skills/wrapped/SKILL.md', import.meta.url), 'utf8');
+  const upload = skill.slice(skill.indexOf('## 5.'), skill.indexOf('## 6.'));
 
-  assert.match(skill, /--claude-chat-export <claude\.ai folder>/);
-  assert.match(skill, /--chatgpt-export <ChatGPT folder>/);
-  assert.match(skill, /Delete each export folder that you made in step 2/);
+  assert.match(upload, /--claude-chat-export <claude\.ai folder>/);
+  assert.match(upload, /--chatgpt-export <ChatGPT folder>/);
+  assert.match(
+    upload,
+    /Delete each temporary folder that you made in this step after the last run of this step, whatever its result\. Also delete it at any stop before that run/,
+  );
 });
 
 test('the skill talks in the language of the request and keeps the quotes as typed', async () => {

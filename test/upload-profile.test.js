@@ -1,24 +1,13 @@
-import Ajv2020 from 'ajv/dist/2020.js';
-import addFormats from 'ajv-formats';
 import assert from 'node:assert/strict';
-import { execFile } from 'node:child_process';
 import { mkdir, mkdtemp, readdir, readFile, rm, stat, writeFile } from 'node:fs/promises';
 import { createServer } from 'node:http';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
-import { promisify } from 'node:util';
 
-const SCRIPT = new URL('../skills/wrapped/scripts/build-profile.mjs', import.meta.url).pathname;
-const HISTORY = new URL('fixtures/history/', import.meta.url).pathname;
+import { FIXTURES, runScript, SCRIPT, validateProfile } from './harness.js';
 
-const SCHEMA = JSON.parse(
-  await readFile(new URL('../schema/profile.schema.json', import.meta.url)),
-);
-
-const validate = addFormats(new Ajv2020({ strict: true })).compile(SCHEMA);
-
-const runScript = promisify(execFile);
+const HISTORY = `${FIXTURES}history/`;
 
 // Stands in for the Wrapped site. Each answer is the next status in `statuses`.
 async function startSite(context, statuses) {
@@ -119,7 +108,7 @@ test('the first upload sends a valid profile with the owner name and prints the 
   assert.equal(request.method, 'POST');
   assert.equal(request.url, '/api/profiles');
   assert.equal(request.body.ownerName, 'Ada Lovelace');
-  assert.ok(validate(request.body), JSON.stringify(validate.errors));
+  assert.ok(validateProfile(request.body), JSON.stringify(validateProfile.errors));
   assert.equal(stdout, `Story link: ${site.origin}/s/slug-1\nOwner name: Ada Lovelace\n`);
 });
 
@@ -248,7 +237,7 @@ test('an upload sends the quotes the agent picked from the sample and forgets th
     frustrated: ['WHAT IS THIS'],
     repeated: [{ text: 'run the tests', uses: 3 }],
   });
-  assert.ok(validate(request.body), JSON.stringify(validate.errors));
+  assert.ok(validateProfile(request.body), JSON.stringify(validateProfile.errors));
   await assert.rejects(stat(machine.samplePath), { code: 'ENOENT' });
 });
 

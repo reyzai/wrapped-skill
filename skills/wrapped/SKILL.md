@@ -77,11 +77,7 @@ Ask the developer this, translated as in step 1:
 > Send the path of each zip file, or say no.
 
 - When the answer is no, or the export has not come yet, go on to step 3 without it.
-- For each zip file, make a new temporary folder and unzip the file into it with the system tool. Do not open or read a file of the export yourself.
-  - macOS and Linux: run `mktemp -d`, then `unzip -q <zip file> -d <folder that mktemp printed>`.
-  - Windows: `Expand-Archive -LiteralPath <zip file> -DestinationPath <new folder in $env:TEMP>`.
-- When the unzip fails, show its error line and go on without that export.
-- Below, `<claude.ai folder>` and `<ChatGPT folder>` are the folders that hold `conversations.json`, or a large export's numbered parts, such as `conversations-000.json`. List the folder to find it. Do not read a file in it.
+- Keep the path of each zip file. Do not unzip it yet. Step 5 unzips it just before the run that reads it.
 
 ## 3. Get the sample
 
@@ -126,13 +122,26 @@ When you picked none, run it with no `--pick`:
 node <this skill folder>/scripts/build-profile.mjs --upload
 ```
 
-For each export from step 2, add its flag to the command: `--claude-chat-export <claude.ai folder>` or `--chatgpt-export <ChatGPT folder>`.
+### Add the chat exports
+
+Do this only for the zip files from step 2, just before you run the command above.
+
+1. For each zip file, make a new temporary folder and unzip the file into it with the system tool. Do not open or read a file of the export yourself.
+   - macOS and Linux: run `mktemp -d`, then `unzip -q <zip file> -d <folder that mktemp printed>`.
+   - Windows: `Expand-Archive -LiteralPath <zip file> -DestinationPath <new folder in $env:TEMP>`.
+2. When the unzip fails, show its error line and go on without that export.
+3. Find the folder that holds `conversations.json`, or a large export's numbered parts, such as `conversations-000.json`. List the folder to find it. Do not read a file in it. Below, this folder is `<claude.ai folder>` or `<ChatGPT folder>`.
+4. Add its flag to the command: `--claude-chat-export <claude.ai folder>` or `--chatgpt-export <ChatGPT folder>`.
 
 ```sh
 node <this skill folder>/scripts/build-profile.mjs --upload --pick 2,5,11 --chatgpt-export <ChatGPT folder>
 ```
 
 - When the script says that it found no `conversations.json` and no `conversations-000.json`, run the same command once more without that flag.
+- Delete each temporary folder that you made in this step after the last run of this step, whatever its result. Also delete it at any stop before that run, such as a refused sandbox permission. Use `rm -rf <folder>` on macOS and Linux, and `Remove-Item -LiteralPath <folder> -Recurse -Force` on Windows.
+
+### Rules for each run
+
 - The script computes every number. Do not compute, change or add a number.
 - The script reads the history again. It uploads a picked quote only when the quote is still in the sample.
 - Do not read or show `uploads.json` in the user config folder. It holds the upload token of the story.
@@ -142,7 +151,6 @@ node <this skill folder>/scripts/build-profile.mjs --upload --pick 2,5,11 --chat
 - When the script succeeds, show the story link and the owner name from its two output lines. Keep the link and the name as written, and translate the labels.
 - A second run on the same machine updates the story at the same link.
 - When we delete a story on its owner's request, the next run shares a new story at a new link.
-- Delete each export folder that you made in step 2, also when the script fails: `rm -rf <folder>` on macOS and Linux, `Remove-Item -LiteralPath <folder> -Recurse -Force` on Windows.
-- The script can print a line on stderr, such as the site it uploads to, the count of compressed Codex sessions that it skipped or the count of chat conversations over 64 MiB that it skipped. Show that line too.
+- The script can print a line on stderr, such as the site it uploads to, the count of compressed Codex sessions that it skipped, or the count of chat conversations that it skipped. Show that line too.
 - When the script fails, show its error line as written. In another language, also say what it means. Do not retry, except once after the developer gives a sandbox permission, or once without an export that has no conversations file.
 - When the script finds no Claude Code and no Codex history, it uploads nothing, also with a chat export. Show its error line, say that nothing was uploaded, and stop. Do not upload by another way.

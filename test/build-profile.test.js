@@ -1,26 +1,11 @@
-import Ajv2020 from 'ajv/dist/2020.js';
-import addFormats from 'ajv-formats';
 import assert from 'node:assert/strict';
-import { execFile } from 'node:child_process';
 import { cp, mkdir, mkdtemp, readFile, rm, stat, symlink, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { test } from 'node:test';
-import { promisify } from 'node:util';
 import zlib from 'node:zlib';
 
-const SCRIPT = new URL('../skills/wrapped/scripts/build-profile.mjs', import.meta.url).pathname;
-const FIXTURES = new URL('fixtures/', import.meta.url).pathname;
-const MISSING = `${FIXTURES}missing`;
-
-const SCHEMA = JSON.parse(
-  await readFile(new URL('../schema/profile.schema.json', import.meta.url)),
-);
-
-// Istanbul keeps UTC+3 all year, so a UTC bucket lands three hours off. The test then fails.
-const TIME_ZONE = 'Europe/Istanbul';
-
-const runScript = promisify(execFile);
+import { FIXTURES, MISSING, runScript, SCRIPT, TIME_ZONE, validateProfile } from './harness.js';
 
 async function buildProfile(claudeConfigDir, codexHome = MISSING) {
   const { stdout } = await runScript(process.execPath, [SCRIPT], {
@@ -885,8 +870,6 @@ test('writes the profile to the output path and nothing to stdout', async (conte
 });
 
 test('answers profiles that the schema accepts', async () => {
-  const validate = addFormats(new Ajv2020({ strict: true })).compile(SCHEMA);
-
   const machines = [
     [`${FIXTURES}history`, MISSING],
     [`${FIXTURES}malformed`, MISSING],
@@ -899,7 +882,7 @@ test('answers profiles that the schema accepts', async () => {
   for (const [claudeConfigDir, codexHome] of machines) {
     const profile = await buildProfile(claudeConfigDir, codexHome);
 
-    assert.ok(validate(profile), JSON.stringify(validate.errors));
+    assert.ok(validateProfile(profile), JSON.stringify(validateProfile.errors));
   }
 });
 
@@ -1460,7 +1443,6 @@ test('counts a command only when it is built in or a transcript shows it', async
 test('skips a record with a time that shows no valid day, so the profile stays valid', async (context) => {
   const claudeConfigDir = await createTempDir(context);
   const codexHome = await createTempDir(context);
-  const validate = addFormats(new Ajv2020({ strict: true })).compile(SCHEMA);
   const prompts = [
     { display: 'fix the cart', timestamp: 1790834400000 },
     { display: 'fix the cart again', timestamp: 1e17 },
@@ -1477,7 +1459,7 @@ test('skips a record with a time that shows no valid day, so the profile stays v
 
   const profile = await buildProfile(claudeConfigDir, codexHome);
 
-  assert.ok(validate(profile), JSON.stringify(validate.errors));
+  assert.ok(validateProfile(profile), JSON.stringify(validateProfile.errors));
   assert.equal(profile.claudeCode.prompts, 1);
   assert.equal(profile.codex, undefined);
 });

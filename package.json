@@ -4,7 +4,7 @@
   "type": "module",
   "scripts": {
     "lint": "oxlint . && oxfmt --check",
-    "test": "node --test"
+    "test": "node --test test/*.test.js"
   },
   "devDependencies": {
     "ajv": "^8.20.0",

@@ -1,32 +1,18 @@
-import Ajv2020 from 'ajv/dist/2020.js';
-import addFormats from 'ajv-formats';
 import assert from 'node:assert/strict';
-import { execFile } from 'node:child_process';
-import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import { mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
-import { promisify } from 'node:util';
 
-const SCRIPT = new URL('../skills/wrapped/scripts/build-profile.mjs', import.meta.url).pathname;
-const FIXTURES = new URL('fixtures/', import.meta.url).pathname;
-const MISSING = `${FIXTURES}missing`;
+import { FIXTURES, MISSING, runScript, SCRIPT, TIME_ZONE, validateProfile } from './harness.js';
 
-const SCHEMA = JSON.parse(
-  await readFile(new URL('../schema/profile.schema.json', import.meta.url)),
-);
-
-const validate = addFormats(new Ajv2020({ strict: true })).compile(SCHEMA);
-
-// Istanbul keeps UTC+3 all year, so 09:00 UTC is hour 12 of the local day.
-const TIME_ZONE = 'Europe/Istanbul';
+// The time zone keeps UTC+3 all year, so 09:00 UTC is hour 12 of the local day.
+const NOON_HOUR = 12;
 const TUESDAY = 1;
 
 // A Tuesday that no fixture history holds.
 const SENT_AT = '2026-05-05T09:00:00Z';
 const SENT_AT_SECONDS = Date.parse(SENT_AT) / 1000;
-
-const runScript = promisify(execFile);
 
 async function createExportDir(context, conversationsByFileName) {
   const exportDir = await mkdtemp(join(tmpdir(), 'wrapped-export-'));
@@ -97,11 +83,11 @@ test('counts the messages that the user sent in a claude.ai export, and not the 
   const { profile: withoutExport } = await buildProfile([]);
   const { profile } = await buildProfile(['--claude-chat-export', exportDir]);
 
-  assert.ok(validate(profile), JSON.stringify(validate.errors));
+  assert.ok(validateProfile(profile), JSON.stringify(validateProfile.errors));
   assert.equal('claudeChat' in withoutExport, false);
   assert.equal(profile.claudeChat.prompts, 3);
   assert.equal(profile.claudeChat.activeDays, 1);
-  assert.equal(profile.claudeChat.promptsByHour[12], 3);
+  assert.equal(profile.claudeChat.promptsByHour[NOON_HOUR], 3);
   assert.equal(profile.claudeChat.promptsByWeekday[TUESDAY], 3);
   assert.deepEqual(profile.claudeChat.promptHistoryPeriod, {
     end: '2026-05-05',
@@ -135,9 +121,9 @@ test('counts the typed messages of a ChatGPT export, and no hidden message or cu
 
   const { profile } = await buildProfile(['--chatgpt-export', exportDir]);
 
-  assert.ok(validate(profile), JSON.stringify(validate.errors));
+  assert.ok(validateProfile(profile), JSON.stringify(validateProfile.errors));
   assert.equal(profile.chatGpt.prompts, 2);
-  assert.equal(profile.chatGpt.promptsByHour[12], 2);
+  assert.equal(profile.chatGpt.promptsByHour[NOON_HOUR], 2);
   assert.equal('claudeChat' in profile, false);
 });
 
@@ -187,6 +173,32 @@ test('skips a ChatGPT conversation over 64 MiB and says so', async (context) => 
 
   assert.equal(profile.chatGpt.prompts, 1);
   assert.equal(stderr, 'Skipped ChatGPT conversations over 64 MiB: 1.\n');
+});
+
+test('reads an export that starts with a byte order mark', async (context) => {
+  const exportDir = await createExportDir(context, {});
+  const conversation = toChatGptConversation([toChatGptMessage('user', ['plan the week'])]);
+
+  await writeFile(join(exportDir, 'conversations.json'), `\uFEFF${JSON.stringify([conversation])}`);
+
+  const { profile } = await buildProfile(['--chatgpt-export', exportDir]);
+
+  assert.equal(profile.chatGpt.prompts, 1);
+});
+
+test('skips a conversation that holds no valid JSON and says so', async (context) => {
+  const exportDir = await createExportDir(context, {});
+  const kept = toChatGptConversation([toChatGptMessage('user', ['in a valid chat'])]);
+
+  await writeFile(
+    join(exportDir, 'conversations.json'),
+    `[{ "title": "cut", "mapping": not-json }, ${JSON.stringify(kept)}]`,
+  );
+
+  const { profile, stderr } = await buildProfile(['--chatgpt-export', exportDir]);
+
+  assert.equal(profile.chatGpt.prompts, 1);
+  assert.equal(stderr, 'Skipped ChatGPT conversations that hold no valid JSON: 1.\n');
 });
 
 test('fails with a clear error when the export folder holds no conversations.json', async (context) => {

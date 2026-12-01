@@ -69,14 +69,17 @@ Then stop and wait for the answer.
 
 Ask the developer this, translated as in step 1:
 
-> Do you have a data export of claude.ai or ChatGPT? It adds your chat prompts to the story. You ask for it in the app, and it comes by email as a zip file:
+> Do you have a data export of claude.ai or ChatGPT? It adds your chat prompts to the story. You ask for it in the app, and it comes by email:
 >
-> - claude.ai: Settings > Privacy > Export data.
-> - ChatGPT: Settings > Data controls > Export data.
+> - claude.ai: Settings > Privacy > Export data. The export can come as a list of download links. Download only the `conversations` files.
+> - ChatGPT: Settings > Data controls > Export data. It comes as a zip file.
+>
+> An export can take a long time to come. You do not have to wait for it. Go on without it now, and run the skill again when it comes. The same story updates.
 >
 > Send the path of each zip file, or say no.
 
 - When the answer is no, or the export has not come yet, go on to step 3 without it.
+- The developer can give a claude.ai manifest: a JSON file with a `data_files` list of download links. Do not open its links. They work only in the developer's signed-in browser, and a link can stop after one use. Ask the developer to download each file of the `conversations` category, and to send the path of each zip file.
 - Keep the path of each zip file. Do not unzip it yet. Step 5 unzips it just before the run that reads it.
 
 ## 3. Get the sample

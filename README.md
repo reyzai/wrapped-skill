@@ -2,7 +2,7 @@
 
 # Reyz Wrapped
 
-*Turn your Claude Code and Codex history into a story that you can share.*
+*Turn your Claude and Codex history into a story that you can share.*
 
 [![CI](https://img.shields.io/github/actions/workflow/status/reyzai/wrapped-skill/ci.yml?branch=main&style=flat-square&label=CI)](https://github.com/reyzai/wrapped-skill/actions/workflows/ci.yml)
 ![Node.js 20+](https://img.shields.io/badge/Node.js-20%2B-555?style=flat-square&logo=nodedotjs)
@@ -14,7 +14,7 @@
 
 <p align="center"><a href="https://wrapped.reyz.ai"><img src="assets/sample-story.png" width="720" alt="Three scenes of a sample Reyz Wrapped story"></a></p>
 
-Reyz Wrapped is an agent skill. Your coding agent runs it on your machine. The skill reads your local Claude Code and Codex history and counts what you did. Then it shares the result as a story at [wrapped.reyz.ai](https://wrapped.reyz.ai). The story shows your numbers, your most used tools and models, a persona, and your ranks against other stories.
+Reyz Wrapped is an agent skill. Your agent runs it on your machine. The skill reads your local Claude and Codex history and counts what you did. Then it shares the result as a story at [wrapped.reyz.ai](https://wrapped.reyz.ai). The story shows your numbers, your most used tools and models, a persona, and your ranks against other stories.
 
 > [!NOTE]
 > The skill asks for your consent before it reads or uploads anything. It shows you the full list of what it reads and uploads. It goes on only after a clear yes.
@@ -33,7 +33,7 @@ Then ask your agent for your Wrapped, in the terminal or in the desktop app. You
 
 1. **Consent.** The agent shows what the skill reads and uploads, and waits for your answer.
 2. **Chat exports.** The agent asks for the zip file of a claude.ai or ChatGPT data export. This step is optional.
-3. **Quotes.** The script picks at most 20 candidate quotes from your Claude Code prompts, and masks them. The agent picks at most 10 of them. It skips each one with code, a name or anything private.
+3. **Quotes.** The script picks at most 20 candidate quotes from your Claude prompts, and masks them. The agent picks at most 10 of them. It skips each one with code, a name or anything private.
 4. **Upload.** The script counts your history and uploads the profile. Just before this run, the agent unzips each chat export into a temporary folder. It deletes that folder after the last run, or at any stop before it.
 5. **Story.** The agent shows the link to your story. Run the skill again later to update the story at the same link.
 
@@ -41,7 +41,7 @@ Then ask your agent for your Wrapped, in the terminal or in the desktop app. You
 
 - Node.js 22.20 or newer for `npx skills add`. The skills CLI needs it.
 - Node.js 20 or newer to run the skill. Node.js 22.15 or newer, but not 23.0 to 23.7, also reads the compressed Codex session files. Another version skips them.
-- Claude Code or Codex history on the machine. With no history from either one, the script uploads nothing. A chat export alone makes no story.
+- Claude or Codex history on the machine. With no history from either one, the script uploads nothing. A chat export alone makes no story.
 - macOS, Linux or Windows. Claude Desktop has no Linux build, so the Cowork history comes from macOS and Windows only.
 
 ## What it reads
@@ -67,10 +67,10 @@ The script reads no other file of these folders or of the export. To get a data 
 - Prompt counts for each chat export, with its first and last day.
 - The number of days with a prompt to any agent or chat app.
 - For each agent, the ten most used shell commands, edited file names and models, with their counts.
-- For Claude Code, the ten most used skills, slash commands and common words, with their counts.
-- For Claude Code, counts of repeated prompts, "please", "thanks", swear words, stops, denied tool calls, "You're absolutely right" and apologies.
-- For Claude Code, the day with the most stops.
-- At most ten short quotes of your own Claude Code prompts, each at most 80 characters.
+- For Claude, the ten most used skills, slash commands and common words, with their counts.
+- For Claude, counts of repeated prompts, "please", "thanks", swear words, stops, denied tool calls, "You're absolutely right" and apologies.
+- For Claude, the day with the most stops.
+- At most ten short quotes of your own Claude prompts, each at most 80 characters.
 
 The consent text in [`SKILL.md`](skills/wrapped/SKILL.md#1-ask-for-consent) is the full list, with each limit.
 

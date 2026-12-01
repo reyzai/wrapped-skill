@@ -1,6 +1,6 @@
 ---
 name: wrapped
-description: Turn your local Claude Code and Codex history, from the CLI or the desktop app, and an optional claude.ai or ChatGPT data export, into a Reyz Wrapped story at wrapped.reyz.ai. Asks for consent before it reads or uploads anything.
+description: Turn your local Claude and Codex history, from Claude Code, Cowork, the Codex CLI or the Codex app, and an optional claude.ai or ChatGPT data export, into a Reyz Wrapped story at wrapped.reyz.ai. Asks for consent before it reads or uploads anything.
 ---
 
 # Reyz Wrapped
@@ -20,7 +20,7 @@ Talk to the developer in the language of the request that started this skill. Wh
 
 Run no command and read no file before the developer answers. Show this text as written. In another language, show a faithful translation: keep each item and each limit, and add, drop or soften nothing.
 
-> Reyz Wrapped makes a story of your Claude Code and Codex use at wrapped.reyz.ai.
+> Reyz Wrapped makes a story of your Claude and Codex use at wrapped.reyz.ai.
 >
 > A script on this machine reads:
 >
@@ -38,15 +38,15 @@ Run no command and read no file before the developer answers. Show this text as 
 > - For each chat export, counts: prompts, active days, prompts in each hour of the day and prompts on each day of the week, and its first and last day. No chat text uploads.
 > - The number of days with a prompt to any agent or chat app.
 > - For each agent, the first and the last day of its history.
-> - The names of your ten most used Claude Code skills and slash commands, as you typed them, with their counts.
+> - The names of your ten most used Claude skills and slash commands, as you typed them, with their counts.
 > - For each agent, the ten shell commands it ran most, with their counts. Only well-known public tools count, such as `git push` or `pnpm test`. The helpers that the agent runs on its own to read and edit files, such as `grep` or `cat`, do not count. No path, argument, value or URL uploads.
 > - For each agent, the names of the ten files it edited most, with their counts. A file name uploads with no folder. A name that looks like a secret file, such as `.env` or `server.pem`, does not upload. A file name can hold a project name. You see the top file names only in the story, after the upload.
 > - For each agent, the names of its ten most used models, with their counts. A model name uploads only when it starts with `claude-`, `gpt-`, `chatgpt-`, `codex-` or `o` and a digit. Every other model name uploads as `other`.
-> - For Claude Code, counts of repeated prompts, and of prompts that say "please", "thanks" or a swear word.
-> - For Claude Code, the ten words you typed most often in prompts, with their counts. A word uploads only when it is in a fixed list of about 11 000 common English words or about 30 000 common Turkish words. Common words that are also names, such as "bill" or "deniz", can upload.
-> - For Claude Code, counts of the times you stopped the agent or denied a tool, and the day with the most stops.
-> - For Claude Code, counts of the times the agent said "You're absolutely right" or apologized.
-> - At most ten short quotes of your own Claude Code prompts, each at most 80 characters.
+> - For Claude, counts of repeated prompts, and of prompts that say "please", "thanks" or a swear word.
+> - For Claude, the ten words you typed most often in prompts, with their counts. A word uploads only when it is in a fixed list of about 11 000 common English words or about 30 000 common Turkish words. Common words that are also names, such as "bill" or "deniz", can upload.
+> - For Claude, counts of the times you stopped the agent or denied a tool, and the day with the most stops.
+> - For Claude, counts of the times the agent said "You're absolutely right" or apologized.
+> - At most ten short quotes of your own Claude prompts, each at most 80 characters.
 >   - The script picks at most 20 short candidates. This agent reads only those.
 >   - The script masks emails, paths, URLs, IP addresses and long digit runs.
 >   - The script drops a candidate with a key shape, a password word, code or a paste.
@@ -153,4 +153,4 @@ node <this skill folder>/scripts/build-profile.mjs --upload --pick 2,5,11 --chat
 - When we delete a story on its owner's request, the next run shares a new story at a new link.
 - The script can print a line on stderr, such as the site it uploads to, the count of compressed Codex sessions that it skipped, or the count of chat conversations that it skipped. Show that line too.
 - When the script fails, show its error line as written. In another language, also say what it means. Do not retry, except once after the developer gives a sandbox permission, or once without an export that has no conversations file.
-- When the script finds no Claude Code and no Codex history, it uploads nothing, also with a chat export. Show its error line, say that nothing was uploaded, and stop. Do not upload by another way.
+- When the script finds no Claude and no Codex history, it uploads nothing, also with a chat export. Show its error line, say that nothing was uploaded, and stop. Do not upload by another way.

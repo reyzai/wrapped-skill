@@ -1,0 +1,8 @@
+blank_issues_enabled: false
+contact_links:
+  - name: Delete or report a story
+    url: https://wrapped.reyz.ai/privacy
+    about: Email the story link to privacy@reyz.ai. Do not open an issue for it.
+  - name: Security vulnerability
+    url: https://github.com/reyzai/wrapped-skill/security/advisories/new
+    about: Report it privately. Do not open a public issue.

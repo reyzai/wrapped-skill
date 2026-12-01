@@ -48,12 +48,12 @@ Each agent has its own block in the payload: `claudeCode` and `codex`. The block
 #### Claude Code
 
 - Two sources feed the block. Each group of numbers carries the period of its source.
-- `history.jsonl` gives `prompts`, `activeDays`, `promptsByHour`, `promptsByWeekday`, `commands`, `repeatedPrompts`, the `promptsWith…` counts and `topWords`. `promptHistoryPeriod` covers them.
+- `history.jsonl` gives `prompts`, `activeDays`, `promptsByHour`, `promptsByWeekday`, `commands`, `typedShellCommands`, `repeatedPrompts`, the `promptsWith…` counts and `topWords`. `promptHistoryPeriod` covers them.
 - The CLI writes each prompt in `history.jsonl`, with its `sessionId`. The Code tab and Cowork of Claude Desktop write none there. So a session that `history.jsonl` does not hold gives its prompts from its transcript, and they feed the same numbers. No prompt counts twice.
-- A transcript prompt is a user record of the main thread with typed text. A meta record, a tool result, a compact summary and an interrupt are none. The script drops the injected tags before the text, such as bash mode output or a task notification. A slash command keeps its arguments, so the prompt rules below judge it as a line of `history.jsonl`.
+- A transcript prompt is a user record of the main thread with typed text. A meta record, a tool result, a compact summary and an interrupt are none. The script drops the injected tags before the text, such as bash mode output or a task notification. A slash command keeps its arguments, so the prompt rules below judge it as a line of `history.jsonl`. A bash mode record starts with `<bash-input>`. It reads as its line of `history.jsonl`: a `!` and the command.
 - `promptsByHour` and `promptsByWeekday` use the local time zone of the machine. A local day starts at midnight. `promptsByWeekday` holds seven counts, Monday first.
-- The transcripts give `sessions`, `activeHours`, `longestSessionHours`, `tokens`, `skills`, `models`, `shellCommands`, `editedFiles`, `stops` and `agentPhrases`. `transcriptPeriod` covers them.
-- A prompt is a typed line. A slash command with text after it counts as a command and as a prompt. A bare slash command, such as `/clear`, counts as a command only. Bash mode input (`!`) and a bare `exit` or `quit`, in any case, count as neither.
+- The transcripts give `sessions`, `activeHours`, `longestSessionHours`, `tokens`, `skills`, `models`, `editedFiles`, `stops` and `agentPhrases`. `transcriptPeriod` covers them.
+- A prompt is a typed line. A slash command with text after it counts as a command and as a prompt. A bare slash command, such as `/clear`, counts as a command only. Bash mode input (`!`) and a bare `exit` or `quit`, in any case, count as neither. The commands of bash mode input count toward `typedShellCommands`.
 - A skill use is a slash command that the developer typed and that starts a skill. A transcript shows it as a command record in the main thread, followed by a meta record that starts with `Base directory for this skill`.
 - A skill that the agent starts through its Skill tool does not count. Its meta record follows the tool result, not a command record. Before schema `1.5.0`, the script counted it too.
 - A slash command whose name the transcripts show as a skill, typed or started by the agent, never counts as a command.
@@ -82,11 +82,11 @@ Each agent has its own block in the payload: `claudeCode` and `codex`. The block
 
 The Codex numbers have the Claude Code definitions. Only the records differ.
 
-- `history.jsonl` gives `prompts`, `activeDays`, `promptsByHour` and `promptsByWeekday`. `promptHistoryPeriod` covers them. Each record holds `text` and `ts`, in seconds. The rules for a prompt are the Claude Code rules.
-- The session files, `sessions/YYYY/MM/DD/rollout-*.jsonl`, give `sessions`, `activeHours`, `longestSessionHours`, `tokens`, `models`, `shellCommands` and `editedFiles`. `transcriptPeriod` covers them.
+- `history.jsonl` gives `prompts`, `activeDays`, `promptsByHour`, `promptsByWeekday` and `typedShellCommands`. `promptHistoryPeriod` covers them. Each record holds `text` and `ts`, in seconds. The rules for a prompt are the Claude Code rules.
+- The session files, `sessions/YYYY/MM/DD/rollout-*.jsonl`, give `sessions`, `activeHours`, `longestSessionHours`, `tokens`, `models` and `editedFiles`. `transcriptPeriod` covers them.
 - Codex compresses a session file that is idle for 7 days to `rollout-*.jsonl.zst`, one zstd frame. While it changes the form, both files can exist. The script then reads the plain file only, as Codex does.
 - The Codex app archives a thread. It moves the session file, with no day folders, to `archived_sessions/`. A thread that shows in both folders counts once, by its plain file name. A plain file wins over a compressed one, in either folder, so a Node.js with no zstd reader still reads it.
-- The CLI writes each prompt in `history.jsonl`, with its `session_id`. The Codex app writes few prompts there. So a thread that `history.jsonl` does not hold gives its prompts from its `user_message` records. A fork gives only the records after the end of its copy, and a subagent thread gives none. The script drops the injected tags before the text, as for Claude Code.
+- The CLI writes each prompt in `history.jsonl`, with its `session_id`. The Codex app writes few prompts there. So a thread that `history.jsonl` does not hold gives its prompts from its `user_message` records, and its `!` commands from its `user_shell` command items. "Shell commands and edited files" below gives the rule. A fork gives only the records after the end of its copy, and a subagent thread gives none. The script drops the injected tags before the text, as for Claude Code.
 - A session is a root thread with at least one model response of its own. A subagent thread, such as a spawned agent or a guardian review, has its own file. So has an internal thread, such as a memory consolidation. Its first `session_meta` record names a `subagent` or an `internal` source. Its tokens and models count, but it is no session of its own.
 - A model response is a `token_count` record whose running total of the thread grew. Codex CLI sometimes writes the same total twice. The model of a response is the `model` of the last `turn_context` record before it.
 - The tokens of a thread are its last running total, `total_token_usage`, minus the total it started from. A new thread starts from zero.
@@ -96,10 +96,10 @@ The Codex numbers have the Claude Code definitions. Only the records differ.
 
 #### Chat exports
 
-A chat block holds the prompt numbers only: `promptHistoryPeriod`, `prompts`, `activeDays`, `promptsByHour` and `promptsByWeekday`. An export gives no tokens, and a conversation is no coding session, so the block has no `sessions` and no `tokens`.
+A chat block holds the prompt numbers: `promptHistoryPeriod`, `prompts`, `activeDays`, `promptsByHour` and `promptsByWeekday`. It also holds the reply token estimate, `estimatedOutputTokens`. A claude.ai block can also hold `skills`. An export gives no token counts, and a conversation is no coding session, so the block has no `sessions` and no `tokens`.
 
 - `conversations.json` holds one array of conversations. A large ChatGPT export splits it into numbered parts of the same shape, such as `conversations-000.json`, as the OpenAI Help Center says. The script reads each part in name order. It never parses a whole file. It scans the top-level array as bytes, tracks each string and its escapes, and parses one conversation at a time. It skips a UTF-8 byte order mark at the start of a file.
-- A conversation over 64 MiB is skipped. One conversation of that size holds far more text than a person types.
+- A conversation over 64 MiB is skipped. One conversation of that size holds far more text than a person types. Its prompts, skills and replies add nothing.
 - A conversation that holds no valid JSON is skipped.
 - The script prints the count of each kind of skipped conversation on stderr.
 - A conversations file that the script cannot read stops the run with an error. The error line names the file and the error code, such as `EACCES` or `EPERM`. A history file that the script cannot read is skipped instead, because the developer named no history file.
@@ -108,12 +108,16 @@ A chat block holds the prompt numbers only: `promptHistoryPeriod`, `prompts`, `a
 - ChatGPT: each node of `mapping` whose `message` has the `author.role` `user` and the `content.content_type` `text` or `multimodal_text` is a user message. A typed prompt with an image or a file attached is `multimodal_text`. Its string `parts` are the prompt. Its image and file parts do not count. `create_time`, in seconds, is its time. A message with `metadata.is_visually_hidden_from_conversation` or `metadata.is_user_system_message` holds the custom instructions or other context, so it is no prompt. A message of the content type `user_editable_context` is the custom instructions too.
 - A ChatGPT conversation keeps each edited and each regenerated branch. Each user message of each branch was sent, so each one counts.
 - The rules for a prompt are the Claude Code rules. A message with no text, such as a bare file upload, is no prompt.
+- `skills`, claude.ai only: a user message whose text starts with `/` and a name, then white space or the end, is a skill use of that name. A bare `/grilling` counts as a skill use too, but not as a prompt. The name must match the schema pattern, so a path such as `/Users/dev/notes.md` never counts. A name with a key prefix or a long hex run never counts. The ranking is the one of the Claude Code `skills`: all uses, the distinct names, and the top ten by uses and then by name. The block has no `skills` when no message matches. ChatGPT runs no skill from a slash command, so its block never has `skills`.
+- `estimatedOutputTokens`: the characters (Unicode code points) of the visible text of every assistant reply, divided by 4 and rounded once, at the end. Four characters to a token is the common estimate for English. Code, other languages and the tokenizer of each model make the real count differ.
+  - claude.ai: each `chat_messages` item with the `sender` `assistant` is a reply. When it has `content`, the `text` items of `content` are its text, and its `text` field, which repeats them, does not count. A thinking item or a tool call does not count. A reply with no `content` gives its `text`.
+  - ChatGPT: each node of `mapping` whose `message` has the `author.role` `assistant`, the `recipient` `all` and the `content.content_type` `text` is a reply. The characters of its string `parts` count, with nothing between them. A message with `metadata.is_visually_hidden_from_conversation` does not count. A tool call does not count: a text message to a tool, such as `bio`, names that tool as its `recipient`. A tool result, with the role `tool`, and code that the model runs, of another content type, do not count either. Each reply of each branch counts, as the prompts do.
 
 ### Schema versions
 
 `schema/profile.schema.json` defines the payload. Its `$id` and the `schemaVersion` field hold the same version.
 
-- Each new field needs a new version in the `$id`, such as `1.1.0`. The quotes and the counts of stops, phrases and words came in `1.3.0`. The top words and the active hours came in `1.4.0`. The count of typed skills only, the shell commands and the edited files came in `1.5.0`. The Turkish letters in a top word, and the phrase counts in six languages, came in `1.6.0`. The prompts on each weekday, `promptsByWeekday`, came in `1.7.0`. The chat blocks, `claudeChat` and `chatGpt`, came in `1.8.0`.
+- Each new field needs a new version in the `$id`, such as `1.1.0`. The quotes and the counts of stops, phrases and words came in `1.3.0`. The top words and the active hours came in `1.4.0`. The count of typed skills only, the shell commands and the edited files came in `1.5.0`. The Turkish letters in a top word, and the phrase counts in six languages, came in `1.6.0`. The prompts on each weekday, `promptsByWeekday`, came in `1.7.0`. The chat blocks, `claudeChat` and `chatGpt`, came in `1.8.0`. The typed shell commands, `typedShellCommands`, came in `1.9.0`. From `1.9.0`, the script no longer writes `shellCommands`, the commands that the agent ran. The reply token estimate, `estimatedOutputTokens`, and the claude.ai `skills` came in `1.9.0`.
 - A new field in a minor version is optional, so an older payload stays valid.
 - Until launch, our own site is the only reader. So a field that becomes optional, such as `claudeCode` in `1.2.0`, is a minor version. So is a field that changes meaning, such as `skills` in `1.5.0`. After launch, each of them needs a new major version.
 - In the new schema, the `schemaVersion` `const` becomes an `enum` of every accepted version.
@@ -143,7 +147,7 @@ On the same machine, the Codex CLI history held 91 MB of session files and went 
 - Skills. The agent loads a skill when it reads the `SKILL.md` file with a shell command, so the session files mark no skill use. A typed `$skill` mention is prompt text, and no record that marks a typed skill has been seen in real history yet. The Codex block has no `skills`.
 - Cache writes on a ChatGPT sign-in. Codex CLI writes `cache_write_input_tokens`, but the server reports it as 0 for ChatGPT accounts. Older versions of Codex CLI do not write the field at all. The script then reports 0 cache writes.
 - Prompts of `codex exec`, an SDK or another agent. A program wrote them, so they do not count. Their sessions and tokens count.
-- Commands and file changes in another record. The script reads the `item_completed` records of a command and a file change, as Codex CLI 0.163 to 0.169 write them. A version that writes its tool calls in another record gives no shell command and no edited file.
+- File changes and typed `!` commands in another record. The script reads the `item_completed` records of a file change and of a `user_shell` command. A version that writes them in another record gives no edited file, and no typed command from a session file.
 - Compressed session files on a Node.js older than 22.15, or on 23.0 to 23.7. That Node.js has no zstd reader.
 - Exact tokens of each response. Newer versions of Codex CLI also write a `token_usage_record` for each response. On the first machine we measured, the sum of those records was at most 1.3 % more than the last running total of a thread. The script reads only the running total, because each version of Codex CLI writes it.
 
@@ -272,10 +276,13 @@ A word in another language than English or Turkish never counts, although the ph
 
 ## Shell commands and edited files
 
-Each agent block holds `shellCommands` and `editedFiles`. Both come from the tool calls in the transcripts. The site shows each name, so a name must be safe to upload. When a cut is not safe, the script drops the record.
+Each agent block holds `typedShellCommands` and `editedFiles`. The site shows each name, so a name must be safe to upload. When a cut is not safe, the script drops the record.
 
-- Claude Code: a `Bash` tool call gives commands, and an `Edit`, `MultiEdit` or `Write` tool call gives a file. A tool call that a forked subagent copies counts once, by its tool use id. The calls of a subagent count.
-- Codex CLI: an `item_completed` record with a `CommandExecution` item gives commands, and one with a `FileChange` item gives files. A command counts only when it is `[shell, "-lc", script]` or `[shell, "-c", script]`, with `bash`, `sh`, `zsh` or `dash` as the shell. A deleted file is no edit. A fork counts from the end of its copy of the parent, as its tokens do.
+A "most used" list shows what the developer chose by hand, not what the agent chose on its own. So `typedShellCommands` holds only the commands that the developer typed in bash mode, after a `!`. A shell tool call of the agent does not count. Up to `1.8.0`, the script wrote those tool calls as `shellCommands`. On one real history, the agent ran `python3` 16 595 times, so the list showed the agent, not the developer. The edited files still come from the tool calls of the agent. The field is in the payload only when a name counts.
+
+- Claude Code: each `!` line of `history.jsonl` gives commands. A session that `history.jsonl` does not hold gives them from its transcript: a user record of the main thread that starts with `<bash-input>`. No command counts twice, as no prompt does. An `Edit`, `MultiEdit` or `Write` tool call gives a file. A tool call that a forked subagent copies counts once, by its tool use id. The calls of a subagent count.
+- Codex CLI: each `!` line of `history.jsonl` gives commands. A thread that `history.jsonl` does not hold gives them from its `item_completed` records with a `CommandExecution` item and the `source` `user_shell`. Such a command counts only when it is `[shell, "-lc", script]` or `[shell, "-c", script]`, with `bash`, `sh`, `zsh` or `dash` as the shell. A command item with another source, such as `unified_exec_startup`, is the agent's. An `item_completed` record with a `FileChange` item gives files. A deleted file is no edit. A fork counts from the end of its copy of the parent, as its tokens do.
+- On the first machine we measured, Codex CLI wrote each typed `!` command twice: as a `!` line of `history.jsonl`, and as a `user_shell` command item with the same script. It wrote no `user_message` record for it. No session of the Codex app held a `!` command.
 
 ### The command name
 
@@ -292,7 +299,7 @@ Each agent block holds `shellCommands` and `editedFiles`. Both come from the too
 9. Stop at `case`. Its patterns end with `)`, so they would read as commands.
 10. For a runner, add the next word when it is in the runner's fixed list of subcommands, as in `pnpm test`, `git push` or `npm run`. Any other next word, such as a package script, a make target, a package or a git alias, is project text. Then the runner stands alone, as in `pnpm` or `make`.
 
-`build-profile.mjs` then leaves out the helper commands that a coding agent runs on its own to read and edit files, such as `grep`, `cat`, `sed` and `ls`. They say little about the work of the person. `HELPER_COMMANDS` in `shell-commands.mjs` holds the list. Interpreters and runners, such as `python3`, `node`, `npx`, `pnpm` and `direnv`, count.
+`build-profile.mjs` then leaves out the helper commands that read and edit files, such as `grep`, `cat`, `sed` and `ls`. They say little about the work of the person. `HELPER_COMMANDS` in `shell-commands.mjs` holds the list. Interpreters and runners, such as `python3`, `node`, `npx`, `pnpm` and `direnv`, count.
 
 The runners are `brew`, `bun`, `bundle`, `cargo`, `deno`, `docker`, `dotnet`, `gh`, `git`, `go`, `kubectl`, `npm`, `pip`, `pip3`, `pnpm`, `terraform`, `tofu`, `turbo`, `uv` and `yarn`. `shell-commands.mjs` holds the subcommands of each. `npx`, `bunx` and `uvx` keep no next word, because it is a package name. The schema holds the shape of a name only: each word matches `[a-z0-9][a-z0-9._-]{0,31}`.
 

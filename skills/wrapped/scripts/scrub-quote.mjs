@@ -1,4 +1,4 @@
-import { collapseWhitespace } from './history.mjs';
+import { collapseWhitespace, COMMAND_PATTERN } from './history.mjs';
 
 // The schema holds the same cap and pattern. A quote never holds an `@`, a slash, a backslash or
 // their fullwidth forms, so an unmasked email, URL or path cannot pass. The schema pattern also
@@ -90,8 +90,19 @@ const MIN_ANY_TOKEN_LENGTH = 20;
 const HEX_RUN_PATTERN = /[\da-f]{16,}/iu;
 
 // A name that the script uploads as typed, such as a command or a file name, must not hold a key.
-export function hasKeyShape(text) {
+function hasKeyShape(text) {
   return GITLEAKS_KEY_PATTERNS.some((pattern) => pattern.test(text)) || HEX_RUN_PATTERN.test(text);
+}
+
+// A stray slash before a key, as in `/ghp_…`, gives no name.
+export function toSlashCommandName(text) {
+  const name = COMMAND_PATTERN.exec(text)?.[1];
+
+  if (name === undefined || hasKeyShape(name)) {
+    return undefined;
+  }
+
+  return name;
 }
 
 // The schema refuses these characters in the owner name and in a quote.

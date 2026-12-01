@@ -637,7 +637,7 @@ function toToolCalls(id, calls) {
   };
 }
 
-test('ranks the shell commands and the edited files of the Claude Code tool calls', async (context) => {
+test('ranks the edited files of the Claude Code tool calls, and no shell command that the agent ran', async (context) => {
   const claudeConfigDir = await createTempDir(context);
 
   const first = toToolCalls('msg-1', [
@@ -662,15 +662,8 @@ test('ranks the shell commands and the edited files of the Claude Code tool call
 
   const { claudeCode } = await buildProfile(claudeConfigDir);
 
-  assert.deepEqual(claudeCode.shellCommands, {
-    distinctNames: 3,
-    top: [
-      { name: 'git add', uses: 1 },
-      { name: 'git commit', uses: 1 },
-      { name: 'pnpm test', uses: 1 },
-    ],
-    uses: 3,
-  });
+  assert.equal('shellCommands' in claudeCode, false);
+  assert.equal('typedShellCommands' in claudeCode, false);
   assert.deepEqual(claudeCode.editedFiles, {
     distinctNames: 1,
     top: [{ name: 'cart.ts', uses: 2 }],
@@ -678,32 +671,68 @@ test('ranks the shell commands and the edited files of the Claude Code tool call
   });
 });
 
-test("leaves the agents' helper commands out of the shell commands", async (context) => {
+test('ranks the shell commands that the developer typed in bash mode, without the helpers', async (context) => {
   const claudeConfigDir = await createTempDir(context);
 
-  const calls = toToolCalls('msg-1', [
-    ['toolu_1', 'Bash', { command: 'grep -rn total src && cat src/cart.ts' }],
-    ['toolu_2', 'Bash', { command: "sed -i 's/a/b/' src/cart.ts; echo done; ls -la" }],
-    ['toolu_3', 'Bash', { command: 'python3 -m pytest && rg cart' }],
+  await writePromptHistory(claudeConfigDir, [
+    '!pnpm test',
+    '!cd /home/dev/shop && pnpm test 2>&1 | tail -20',
+    '!./deploy.sh',
+    '!cat x',
+    'run pnpm test and fix the cart',
   ]);
-
-  await writeTranscript(claudeConfigDir, 'helpers', [calls]);
 
   const { claudeCode } = await buildProfile(claudeConfigDir);
 
-  assert.deepEqual(claudeCode.shellCommands, {
+  assert.deepEqual(claudeCode.typedShellCommands, {
     distinctNames: 1,
-    top: [{ name: 'python3', uses: 1 }],
-    uses: 1,
+    top: [{ name: 'pnpm test', uses: 2 }],
+    uses: 2,
+  });
+  assert.equal('shellCommands' in claudeCode, false);
+});
+
+test('counts the bash mode input of a transcript once, and only for a session that history.jsonl does not hold', async (context) => {
+  const claudeConfigDir = await createTempDir(context);
+  const sessionId = '44444444-4444-4444-8444-444444444444';
+  const desktopFields = { entrypoint: 'claude-desktop' };
+
+  await writeFile(
+    join(claudeConfigDir, 'history.jsonl'),
+    toJsonLines([{ display: '!git push', sessionId, timestamp: 1790834400000 }]),
+  );
+
+  await writeTranscript(claudeConfigDir, sessionId, [
+    toTypedRecord('2026-10-01T09:00:00Z', '<bash-input>git push</bash-input>', { sessionId }),
+  ]);
+
+  await writeTranscript(claudeConfigDir, 'desktop-session', [
+    toTypedRecord('2026-10-01T09:00:00Z', '<bash-input>pnpm test</bash-input>', desktopFields),
+    toTypedRecord(
+      '2026-10-01T09:00:01Z',
+      '<bash-stdout>pnpm test passed</bash-stdout><bash-stderr></bash-stderr>',
+      desktopFields,
+    ),
+  ]);
+
+  const { claudeCode } = await buildProfile(claudeConfigDir);
+
+  assert.deepEqual(claudeCode.typedShellCommands, {
+    distinctNames: 2,
+    top: [
+      { name: 'git push', uses: 1 },
+      { name: 'pnpm test', uses: 1 },
+    ],
+    uses: 2,
   });
 });
 
 test('counts a tool call that a forked subagent copies once', async () => {
   const { claudeCode } = await buildProfile(`${FIXTURES}history`);
 
-  assert.deepEqual(claudeCode.shellCommands, {
+  assert.deepEqual(claudeCode.editedFiles, {
     distinctNames: 1,
-    top: [{ name: 'npm test', uses: 1 }],
+    top: [{ name: 'cart.test.ts', uses: 1 }],
     uses: 1,
   });
 });
@@ -1089,7 +1118,7 @@ function toCodexItem(timestamp, item) {
   return { payload: { item, type: 'item_completed' }, timestamp, type: 'event_msg' };
 }
 
-test('ranks the shell commands and the edited files of the Codex CLI items', async (context) => {
+test('ranks the edited files of the Codex CLI items, and no shell command that the agent ran', async (context) => {
   const codexHome = await createTempDir(context);
   const run = (command) => ({ command, type: 'CommandExecution' });
 
@@ -1114,11 +1143,8 @@ test('ranks the shell commands and the edited files of the Codex CLI items', asy
 
   const { codex } = await buildProfile(MISSING, codexHome);
 
-  assert.deepEqual(codex.shellCommands, {
-    distinctNames: 1,
-    top: [{ name: 'pnpm test', uses: 2 }],
-    uses: 2,
-  });
+  assert.equal('shellCommands' in codex, false);
+  assert.equal('typedShellCommands' in codex, false);
   assert.deepEqual(codex.editedFiles, {
     distinctNames: 2,
     top: [
@@ -1132,25 +1158,64 @@ test('ranks the shell commands and the edited files of the Codex CLI items', asy
 test('counts the Codex CLI items of a fork from the end of its copy', async (context) => {
   const codexHome = await createTempDir(context);
   const forkMeta = { forked_from_id: 'parent', id: 'fork', session_id: 'fork', source: 'cli' };
-  const runGit = (subcommand) => ({
-    command: ['bash', '-lc', `git ${subcommand}`],
-    type: 'CommandExecution',
-  });
+  const edit = (path) => ({ changes: { [path]: { type: 'update' } }, type: 'FileChange' });
 
   await writeRollout(codexHome, 'fork', [
     { payload: forkMeta, timestamp: '2026-10-01T09:05:00Z', type: 'session_meta' },
-    toCodexItem('2026-10-01T08:00:00Z', runGit('status')),
+    toCodexItem('2026-10-01T08:00:00Z', edit('/home/dev/shop/src/cart.ts')),
     {
       payload: { thread_id: 'fork', type: 'thread_settings_applied' },
       timestamp: '2026-10-01T09:05:00Z',
       type: 'event_msg',
     },
-    toCodexItem('2026-10-01T09:06:00Z', runGit('push')),
+    toCodexItem('2026-10-01T09:06:00Z', edit('/home/dev/shop/src/total.ts')),
   ]);
 
   const { codex } = await buildProfile(MISSING, codexHome);
 
-  assert.deepEqual(codex.shellCommands.top, [{ name: 'git push', uses: 1 }]);
+  assert.deepEqual(codex.editedFiles.top, [{ name: 'total.ts', uses: 1 }]);
+});
+
+test('ranks the shell commands that the developer typed in Codex with the bang prefix, once each', async (context) => {
+  const codexHome = await createTempDir(context);
+
+  const run = (source, script) => ({
+    command: ['/bin/zsh', '-lc', script],
+    source,
+    type: 'CommandExecution',
+  });
+
+  await writeFile(
+    join(codexHome, 'history.jsonl'),
+    toJsonLines([
+      { session_id: 'terminal', text: '!pnpm test', ts: 1791018000 },
+      { session_id: 'terminal', text: '!cat src/cart.ts', ts: 1791018060 },
+      { session_id: 'terminal', text: 'run pnpm test', ts: 1791018120 },
+    ]),
+  );
+
+  await writeRollout(codexHome, 'terminal', [
+    toSessionMeta('terminal', 'codex-tui'),
+    toCodexItem('2026-10-03T09:00:00Z', run('user_shell', 'pnpm test')),
+  ]);
+
+  await writeRollout(codexHome, 'unlisted', [
+    toSessionMeta('unlisted', 'codex-tui'),
+    toCodexItem('2026-10-03T10:00:00Z', run('user_shell', 'git push')),
+    toCodexItem('2026-10-03T10:01:00Z', run('unified_exec_startup', 'pnpm build')),
+  ]);
+
+  const { codex } = await buildProfile(MISSING, codexHome);
+
+  assert.deepEqual(codex.typedShellCommands, {
+    distinctNames: 2,
+    top: [
+      { name: 'git push', uses: 1 },
+      { name: 'pnpm test', uses: 1 },
+    ],
+    uses: 2,
+  });
+  assert.equal('shellCommands' in codex, false);
 });
 
 test('ranks the Codex CLI models by their responses', async () => {

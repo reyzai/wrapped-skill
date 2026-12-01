@@ -9,8 +9,8 @@ import { parseArgs, promisify } from 'node:util';
 import { CHAT_APPS, ChatExport, ChatExportError } from './chat-exports.mjs';
 import { FILE_NAME_PATTERN, toFileName } from './file-names.mjs';
 import {
+  BASH_MODE_PREFIX,
   CAN_READ_ZSTD,
-  COMMAND_PATTERN,
   hashPrompt,
   isPrompt,
   isUsableTime,
@@ -22,7 +22,7 @@ import {
 } from './history.mjs';
 import { hasAbsolutelyRight, hasApology, hasPlease, hasSwearWord, hasThanks } from './phrases.mjs';
 import { describeSample, PickError, pickQuotes, readQuoteSample } from './quotes.mjs';
-import { hasKeyShape, isControlCharacter } from './scrub-quote.mjs';
+import { isControlCharacter, toSlashCommandName } from './scrub-quote.mjs';
 import {
   HELPER_COMMANDS,
   listShellCommandNames,
@@ -31,7 +31,7 @@ import {
 import { readWordSets, WordCounter } from './top-words.mjs';
 
 // The `$id` of `schema/profile.schema.json` holds the same version.
-export const SCHEMA_VERSION = '1.8.0';
+export const SCHEMA_VERSION = '1.9.0';
 
 // The schema holds the same cap.
 export const MAX_OWNER_NAME_LENGTH = 100;
@@ -59,6 +59,10 @@ const LOOPBACK_HOSTS = new Set(['localhost', '127.0.0.1', '[::1]']);
 export const NAME_PATTERN = /^[A-Za-z0-9][A-Za-z0-9_.:-]{0,99}$/u;
 
 export const MAX_TOP_NAMES = 10;
+
+// A chat export holds no token counts. Four characters to a token is the common estimate for
+// English.
+const CHARACTERS_PER_TOKEN = 4;
 
 // A model name uploads only when it starts with the prefix of a known vendor: Anthropic or OpenAI.
 // Any other name, such as a custom deployment, uploads as `other`. The schema holds the same rule.
@@ -90,6 +94,9 @@ const MAX_DISTINCT_PROMPTS = 100_000;
 // the next one.
 const TYPED_COMMAND_PATTERN = /<command-name>\/([^<]+)<\/command-name>/u;
 const TYPED_COMMAND_ARGS_PATTERN = /<command-args>([\s\S]*?)<\/command-args>/u;
+
+// Claude Code writes bash mode input in this tag. `history.jsonl` writes it after a `!` instead.
+const BASH_INPUT_PATTERN = /^<bash-input>([\s\S]*?)<\/bash-input>/u;
 
 // Claude Code and Codex inject tags before a typed prompt or in place of one, such as the output of
 // a bash mode command or a task notification.
@@ -297,9 +304,14 @@ class PromptTally {
   #promptsWithPlease = 0;
   #promptsWithThanks = 0;
   #promptsWithSwearWord = 0;
+  #typedShellCommands = new NameCounter(SHELL_COMMAND_PATTERN);
 
   add(text, time) {
     this.#range.include(time);
+
+    if (text.startsWith(BASH_MODE_PREFIX)) {
+      this.#countTypedShellCommands(text.slice(BASH_MODE_PREFIX.length));
+    }
 
     if (!isPrompt(text)) {
       return;
@@ -363,6 +375,22 @@ class PromptTally {
     };
   }
 
+  // Only the agent blocks carry them. A block holds the field only when a name counts.
+  toTypedShellCommandFields() {
+    const ranking = this.#typedShellCommands.rank();
+
+    return ranking.uses > 0 ? { typedShellCommands: ranking } : {};
+  }
+
+  // A helper that reads or edits a file, such as `cat`, never counts.
+  #countTypedShellCommands(script) {
+    for (const name of listShellCommandNames(script)) {
+      if (!HELPER_COMMANDS.has(name)) {
+        this.#typedShellCommands.count(name);
+      }
+    }
+  }
+
   static countActiveDays(tallies) {
     return new Set(tallies.flatMap((tally) => [...tally.#days])).size;
   }
@@ -410,12 +438,7 @@ async function readClaudePromptHistory(claudeConfigDir) {
       continue;
     }
 
-    const name = COMMAND_PATTERN.exec(entry.display)?.[1];
-
-    if (name !== undefined && !hasKeyShape(name)) {
-      slashCommands.count(name);
-    }
-
+    slashCommands.count(toSlashCommandName(entry.display));
     promptTally.add(entry.display, entry.timestamp);
   }
 
@@ -525,31 +548,18 @@ class SessionActivity {
 }
 
 class ToolCallTally {
-  #shellCommands = new NameCounter(SHELL_COMMAND_PATTERN);
   #editedFiles = new NameCounter(FILE_NAME_PATTERN);
-
-  countShellCommand(script) {
-    for (const name of listShellCommandNames(script)) {
-      if (!HELPER_COMMANDS.has(name)) {
-        this.#shellCommands.count(name);
-      }
-    }
-  }
 
   countEditedFile(path) {
     this.#editedFiles.count(toFileName(path));
   }
 
   merge(tally) {
-    this.#shellCommands.merge(tally.#shellCommands);
     this.#editedFiles.merge(tally.#editedFiles);
   }
 
   toBlockFields() {
-    return {
-      shellCommands: this.#shellCommands.rank(),
-      editedFiles: this.#editedFiles.rank(),
-    };
+    return { editedFiles: this.#editedFiles.rank() };
   }
 }
 
@@ -769,6 +779,12 @@ function toTypedPrompt(record) {
     return undefined;
   }
 
+  const bashInput = BASH_INPUT_PATTERN.exec(text)?.[1];
+
+  if (bashInput !== undefined) {
+    return `${BASH_MODE_PREFIX}${bashInput}`;
+  }
+
   return stripInjectedTags(text);
 }
 
@@ -781,9 +797,7 @@ function isSkillText(record) {
 const FILE_EDIT_TOOLS = new Set(['Edit', 'MultiEdit', 'Write']);
 
 function countClaudeToolCall(block, { calledSkillNames, toolCalls }) {
-  if (block.name === 'Bash') {
-    toolCalls.countShellCommand(block.input?.command);
-  } else if (FILE_EDIT_TOOLS.has(block.name)) {
+  if (FILE_EDIT_TOOLS.has(block.name)) {
     toolCalls.countEditedFile(block.input?.file_path);
   } else if (block.name === 'Skill') {
     calledSkillNames.count(block.input?.skill);
@@ -995,6 +1009,7 @@ async function readClaudeCode(claudeConfigDir, coworkSessionsDir) {
       ...promptTally.toBlockFields(),
       commands: commands.rank(),
       ...promptTally.toWordFields(),
+      ...promptTally.toTypedShellCommandFields(),
       ...transcripts.transcriptTally.toBlockFields(),
       skills: transcripts.typedSkills.rank(),
       stops: transcripts.stops.toStops(),
@@ -1098,10 +1113,6 @@ function toCodexShellScript(command) {
 }
 
 function countCodexItem(item, toolCalls) {
-  if (item?.type === 'CommandExecution') {
-    toolCalls.countShellCommand(toCodexShellScript(item.command));
-  }
-
   const changes = item?.type === 'FileChange' ? Object.entries(item.changes ?? {}) : [];
 
   for (const [path, change] of changes) {
@@ -1117,8 +1128,24 @@ function isRootThread(threadMeta) {
   return threadMeta?.source?.subagent === undefined && threadMeta?.source?.internal === undefined;
 }
 
+// Codex CLI runs a `!` command of the developer as a command item with the source `user_shell`. It
+// writes no user message for it, and `history.jsonl` holds it after a `!`.
+function toCodexBashModeInput(item) {
+  if (item?.type !== 'CommandExecution' || item.source !== 'user_shell') {
+    return undefined;
+  }
+
+  const script = toCodexShellScript(item.command);
+
+  return script === undefined ? undefined : `${BASH_MODE_PREFIX}${script}`;
+}
+
 function toCodexTypedPrompt(record) {
   const message = record?.payload?.message;
+
+  if (record?.type === 'event_msg' && record.payload?.type === 'item_completed') {
+    return toCodexBashModeInput(record.payload.item);
+  }
 
   if (record?.type !== 'event_msg' || record.payload?.type !== 'user_message') {
     return undefined;
@@ -1300,7 +1327,11 @@ async function readCodex(codexHome) {
   const rollouts = await readRolloutsAndCountPrompts(codexHome, promptTally);
 
   return {
-    block: { ...promptTally.toBlockFields(), ...rollouts.transcriptTally.toBlockFields() },
+    block: {
+      ...promptTally.toBlockFields(),
+      ...promptTally.toTypedShellCommandFields(),
+      ...rollouts.transcriptTally.toBlockFields(),
+    },
     promptTally,
     skippedRolloutCount: rollouts.skippedRolloutCount,
   };
@@ -1314,14 +1345,28 @@ function hasAgentHistory(block) {
 
 async function readChatExport(chatApp, exportDir) {
   const promptTally = new PromptTally();
+  const skills = new NameCounter(NAME_PATTERN);
   const chatExport = new ChatExport(chatApp, exportDir);
+  let replyCharacters = 0;
 
-  for await (const { text, time } of chatExport.readUserMessages()) {
-    promptTally.addTypedPrompt(text, time);
+  for await (const message of chatExport.readMessages()) {
+    if (message.role === 'assistant') {
+      // A spread string splits by code point, so an emoji counts as one character.
+      replyCharacters += [...message.text].length;
+    } else {
+      promptTally.addTypedPrompt(message.text, message.time);
+      skills.count(message.skillName);
+    }
   }
 
+  const skillRanking = skills.rank();
+
   return {
-    block: promptTally.toBlockFields(),
+    block: {
+      ...promptTally.toBlockFields(),
+      estimatedOutputTokens: Math.round(replyCharacters / CHARACTERS_PER_TOKEN),
+      ...(skillRanking.uses > 0 && { skills: skillRanking }),
+    },
     key: chatApp.key,
     promptTally,
     skipWarnings: chatExport.toSkipWarnings(),

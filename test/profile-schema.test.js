@@ -42,7 +42,7 @@ const PROFILE = {
     skills: { distinctNames: 1, top: [{ name: 'anthropic-skills:docx', uses: 3 }], uses: 3 },
     tokens: { cacheCreationInput: 450, cacheReadInput: 6900, input: 118, output: 300 },
     transcriptPeriod: { end: '2026-10-02', start: '2026-10-01' },
-    shellCommands: {
+    typedShellCommands: {
       distinctNames: 2,
       top: [
         { name: 'pnpm test', uses: 4 },
@@ -86,7 +86,7 @@ const PROFILE = {
     longestSessionHours: 0.7,
     tokens: { cacheCreationInput: 0, cacheReadInput: 2100, input: 1500, output: 180 },
     transcriptPeriod: { end: '2026-10-03', start: '2026-10-01' },
-    shellCommands: { distinctNames: 1, top: [{ name: 'git status', uses: 2 }], uses: 2 },
+    typedShellCommands: { distinctNames: 1, top: [{ name: 'git status', uses: 2 }], uses: 2 },
     editedFiles: { distinctNames: 1, top: [{ name: 'README.md', uses: 1 }], uses: 1 },
   },
   claudeChat: {
@@ -95,6 +95,8 @@ const PROFILE = {
     prompts: 2,
     promptsByHour: [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 2, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0],
     promptsByWeekday: [0, 0, 0, 0, 0, 2, 0],
+    estimatedOutputTokens: 840,
+    skills: { distinctNames: 1, top: [{ name: 'grilling', uses: 1 }], uses: 1 },
   },
   chatGpt: {
     activeDays: 1,
@@ -102,9 +104,10 @@ const PROFILE = {
     prompts: 1,
     promptsByHour: [0, 0, 0, 0, 0, 0, 0, 0, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0],
     promptsByWeekday: [1, 0, 0, 0, 0, 0, 0],
+    estimatedOutputTokens: 120,
   },
   ownerName: 'Ada Lovelace',
-  schemaVersion: '1.8.0',
+  schemaVersion: '1.9.0',
 };
 
 const FIELDS_ADDED_IN_1_3_0 = [
@@ -119,9 +122,12 @@ const FIELDS_ADDED_IN_1_3_0 = [
 
 const FIELDS_ADDED_IN_1_4_0 = ['topWords', 'activeHours', 'longestSessionHours'];
 
-const FIELDS_ADDED_IN_1_5_0 = ['shellCommands', 'editedFiles'];
+const FIELDS_ADDED_IN_1_5_0 = ['editedFiles'];
 
 const FIELDS_ADDED_IN_1_7_0 = ['promptsByWeekday'];
+
+const AGENT_FIELDS_ADDED_IN_1_9_0 = ['typedShellCommands'];
+const CHAT_FIELDS_ADDED_IN_1_9_0 = ['estimatedOutputTokens', 'skills'];
 
 function withoutFields(block, fields) {
   return Object.fromEntries(Object.entries(block).filter(([field]) => !fields.includes(field)));
@@ -135,10 +141,10 @@ function withTopWords(topWords) {
   return { ...PROFILE, claudeCode: { ...PROFILE.claudeCode, topWords } };
 }
 
-function withShellCommandName(name) {
-  const shellCommands = { distinctNames: 1, top: [{ name, uses: 1 }], uses: 1 };
+function withTypedShellCommandName(name) {
+  const typedShellCommands = { distinctNames: 1, top: [{ name, uses: 1 }], uses: 1 };
 
-  return { ...PROFILE, codex: { ...PROFILE.codex, shellCommands } };
+  return { ...PROFILE, codex: { ...PROFILE.codex, typedShellCommands } };
 }
 
 function withEditedFileName(name) {
@@ -155,6 +161,31 @@ function withSkillName(name) {
 
 test('accepts a complete profile', () => {
   assert.ok(validateProfile(PROFILE), JSON.stringify(validateProfile.errors));
+});
+
+test('accepts a 1.8.0 profile with the shell commands of the agent, and no 1.9.0 field', () => {
+  const shellCommands = { distinctNames: 1, top: [{ name: 'python3', uses: 16 }], uses: 16 };
+  const claudeCode = {
+    ...withoutFields(PROFILE.claudeCode, AGENT_FIELDS_ADDED_IN_1_9_0),
+    shellCommands,
+  };
+  const codex = { ...withoutFields(PROFILE.codex, AGENT_FIELDS_ADDED_IN_1_9_0), shellCommands };
+  const claudeChat = withoutFields(PROFILE.claudeChat, CHAT_FIELDS_ADDED_IN_1_9_0);
+  const chatGpt = withoutFields(PROFILE.chatGpt, CHAT_FIELDS_ADDED_IN_1_9_0);
+
+  assert.ok(
+    validateProfile({ ...PROFILE, chatGpt, claudeChat, claudeCode, codex, schemaVersion: '1.8.0' }),
+    JSON.stringify(validateProfile.errors),
+  );
+});
+
+test('refuses a chat skill name that holds free text or a path', () => {
+  for (const name of ['see the keys', 'Users/dev/notes.md']) {
+    const skills = { distinctNames: 1, top: [{ name, uses: 1 }], uses: 1 };
+    const claudeChat = { ...PROFILE.claudeChat, skills };
+
+    assert.equal(validateProfile({ ...PROFILE, claudeChat }), false, name);
+  }
 });
 
 test('accepts a 1.7.0 profile with no chat blocks', () => {
@@ -231,7 +262,7 @@ test('refuses a shell command name with a path, an argument, a value or a third 
   ];
 
   for (const name of names) {
-    assert.equal(validateProfile(withShellCommandName(name)), false, name);
+    assert.equal(validateProfile(withTypedShellCommandName(name)), false, name);
   }
 });
 
@@ -286,7 +317,7 @@ test('refuses more shell commands or edited files than the cap', () => {
   const ranking = { distinctNames: top.length, top, uses: top.length };
 
   assert.equal(
-    validateProfile({ ...PROFILE, codex: { ...PROFILE.codex, shellCommands: ranking } }),
+    validateProfile({ ...PROFILE, codex: { ...PROFILE.codex, typedShellCommands: ranking } }),
     false,
   );
   assert.equal(

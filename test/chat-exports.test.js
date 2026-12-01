@@ -76,6 +76,7 @@ function toChatGptMessage(role, parts, fields = {}) {
     content: { content_type: 'text', parts },
     create_time: SENT_AT_SECONDS,
     metadata: {},
+    recipient: 'all',
     ...fields,
   };
 }
@@ -150,6 +151,113 @@ test('counts the typed messages of a ChatGPT export, and no hidden message or cu
   assert.equal('claudeChat' in profile, false);
 });
 
+test('ranks the names that the user typed as a slash command at the start of a claude.ai prompt', async (context) => {
+  const exportDir = await createExportDir(context, {
+    'conversations.json': [
+      {
+        chat_messages: [
+          toClaudeChatMessage('human', '/grilling plan the launch week'),
+          toClaudeChatMessage('human', '/grilling'),
+          toClaudeChatMessage('human', '/grilling\nplan the demo day'),
+          toClaudeChatMessage('human', '/review\tthe cart'),
+          toClaudeChatMessage('human', '/tmp is full'),
+          toClaudeChatMessage('human', '/Users/dev/notes.md is out of date'),
+          toClaudeChatMessage('human', '/'),
+          toClaudeChatMessage('human', '//cdn.example.com/app.js is down'),
+          toClaudeChatMessage('human', '/https://example.com is down'),
+          toClaudeChatMessage('human', '/ghp_16C7e42F292c6912E7710c838347Ae178B4a'),
+          toClaudeChatMessage('human', 'run /grilling on the plan'),
+          toClaudeChatMessage('assistant', '/grilling'),
+        ],
+        name: 'Launch',
+      },
+    ],
+  });
+
+  const { profile } = await buildProfile(['--claude-chat-export', exportDir]);
+
+  assert.ok(validateProfile(profile), JSON.stringify(validateProfile.errors));
+  assert.deepEqual(profile.claudeChat.skills, {
+    distinctNames: 3,
+    top: [
+      { name: 'grilling', uses: 3 },
+      { name: 'review', uses: 1 },
+      { name: 'tmp', uses: 1 },
+    ],
+    uses: 5,
+  });
+});
+
+test('leaves the skills out of a claude.ai block with no slash prompt', async (context) => {
+  const exportDir = await createExportDir(context, {
+    'conversations.json': [
+      { chat_messages: [toClaudeChatMessage('human', 'plan the launch week')], name: 'Launch' },
+    ],
+  });
+
+  const { profile } = await buildProfile(['--claude-chat-export', exportDir]);
+
+  assert.equal('skills' in profile.claudeChat, false);
+});
+
+test('estimates the reply tokens of a claude.ai export from the code points of the visible reply text', async (context) => {
+  const toolCall = { input: { query: 'launch week' }, name: 'web_search', type: 'tool_use' };
+
+  const replyWithContent = {
+    ...toClaudeChatMessage('assistant', '🙂🙂🙂 ok'),
+    content: [
+      { thinking: 'The user wants a plan.', type: 'thinking' },
+      { text: '🙂🙂🙂 ok', type: 'text' },
+      toolCall,
+    ],
+  };
+
+  const exportDir = await createExportDir(context, {
+    'conversations.json': [
+      {
+        chat_messages: [
+          toClaudeChatMessage('human', 'plan the launch week'),
+          replyWithContent,
+          toClaudeChatMessage('assistant', 'Fixed!'),
+        ],
+        name: 'Launch',
+      },
+    ],
+  });
+
+  const { profile } = await buildProfile(['--claude-chat-export', exportDir]);
+
+  assert.ok(validateProfile(profile), JSON.stringify(validateProfile.errors));
+  assert.equal(profile.claudeChat.estimatedOutputTokens, 3);
+});
+
+test('estimates the reply tokens of a ChatGPT export from the parts of its replies to the user, and ranks no skills', async (context) => {
+  const hidden = { is_visually_hidden_from_conversation: true };
+
+  const exportDir = await createExportDir(context, {
+    'conversations.json': [
+      toChatGptConversation([
+        toChatGptMessage('user', ['/grilling plan the week']),
+        toChatGptMessage('assistant', ['Rest on Friday.']),
+        toChatGptMessage('assistant', ['Ship', 'it']),
+        toChatGptMessage('assistant', ['x'.repeat(40)], { metadata: hidden }),
+        toChatGptMessage('tool', ['y'.repeat(40)]),
+        toChatGptMessage('assistant', ['The user builds shops.'], { recipient: 'bio' }),
+        {
+          ...toChatGptMessage('assistant', []),
+          content: { content_type: 'code', text: 'z'.repeat(40) },
+        },
+      ]),
+    ],
+  });
+
+  const { profile } = await buildProfile(['--chatgpt-export', exportDir]);
+
+  assert.ok(validateProfile(profile), JSON.stringify(validateProfile.errors));
+  assert.equal(profile.chatGpt.estimatedOutputTokens, 5);
+  assert.equal('skills' in profile.chatGpt, false);
+});
+
 test('counts the prompts of each part of a split ChatGPT export, and reads no other file', async (context) => {
   const exportDir = await createExportDir(context, {
     'conversations-000.json': [toChatGptConversation([toChatGptMessage('user', ['first part'])])],
@@ -184,9 +292,16 @@ test('counts the typed text of a ChatGPT prompt with an image, and no image alon
   assert.equal(profile.chatGpt.prompts, 1);
 });
 
-test('skips a ChatGPT conversation over 64 MiB and says so', async (context) => {
-  const oversized = toChatGptConversation([toChatGptMessage('user', ['in a huge chat'])]);
-  const kept = toChatGptConversation([toChatGptMessage('user', ['in a small chat'])]);
+test('skips a ChatGPT conversation over 64 MiB, with its replies, and says so', async (context) => {
+  const oversized = toChatGptConversation([
+    toChatGptMessage('user', ['in a huge chat']),
+    toChatGptMessage('assistant', ['A long reply.']),
+  ]);
+
+  const kept = toChatGptConversation([
+    toChatGptMessage('user', ['in a small chat']),
+    toChatGptMessage('assistant', ['Done.']),
+  ]);
 
   const exportDir = await createExportDir(context, {
     'conversations.json': [{ ...oversized, title: 'x'.repeat(64 * 1024 * 1024) }, kept],
@@ -195,6 +310,7 @@ test('skips a ChatGPT conversation over 64 MiB and says so', async (context) => 
   const { profile, stderr } = await buildProfile(['--chatgpt-export', exportDir]);
 
   assert.equal(profile.chatGpt.prompts, 1);
+  assert.equal(profile.chatGpt.estimatedOutputTokens, 1);
   assert.equal(stderr, 'Skipped ChatGPT conversations over 64 MiB: 1.\n');
 });
 

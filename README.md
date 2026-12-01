@@ -64,9 +64,10 @@ The script reads no other file of these folders or of the export. To get a data 
 - Your global git user name. The story shows it.
 - Counts for each agent, such as sessions, prompts, active days, prompts by hour and weekday, tokens and active hours.
 - For each agent, the first and the last day of its history.
-- Prompt counts for each chat export, with its first and last day.
+- Prompt counts for each chat export, with its first and last day, and an estimate of its reply tokens.
+- For a claude.ai export, the ten most used names that you typed as a slash command, such as `/grilling`, with their counts.
 - The number of days with a prompt to any agent or chat app.
-- For each agent, the ten most used shell commands, edited file names and models, with their counts.
+- For each agent, the ten shell commands you typed most after a `!`, and the ten most used edited file names and models, with their counts. A shell command that the agent ran on its own does not count.
 - For Claude, the ten most used skills, slash commands and common words, with their counts.
 - For Claude, counts of repeated prompts, "please", "thanks", swear words, stops, denied tool calls, "You're absolutely right" and apologies.
 - For Claude, the day with the most stops.
@@ -78,7 +79,7 @@ The consent text in [`SKILL.md`](skills/wrapped/SKILL.md#1-ask-for-consent) is t
 
 - Your history files. The script reads them on your machine.
 - Your prompt text, code, file paths and project names. Only the quotes, the common words and the file names are exceptions.
-- The text of your chat exports. Only their counts upload.
+- The text of your chat exports. Only their counts and the slash command names of a claude.ai export upload.
 - The upload token of your story. The script saves it in `reyz-wrapped/uploads.json` in your config folder, and never prints it.
 
 The script masks emails, paths, URLs, IP addresses and long numbers in each quote. It drops a prompt with a key shape, a password word, code or a paste. A shell command counts only when it is a well-known public tool, and it uploads with no argument. A file name uploads with no folder, and a name that looks like a secret file, such as `.env`, never uploads.

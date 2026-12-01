@@ -45,7 +45,11 @@
     },
     "chatGpt": {
       "$ref": "#/$defs/chatExport",
-      "description": "The prompts and the reply token estimate of a ChatGPT data export. Added in 1.8.0. The reply token estimate came in 1.9.0."
+      "description": "The prompts and the reply token estimate of a ChatGPT data export. ChatGPT runs no skill from a slash command, so the block refuses `skills`. Added in 1.8.0. The reply token estimate came in 1.9.0.",
+      "type": "object",
+      "properties": {
+        "skills": false
+      }
     }
   },
   "anyOf": [
@@ -625,7 +629,7 @@
         },
         "skills": {
           "$ref": "#/$defs/ranking",
-          "description": "Names that the user typed as a slash command at the start of a prompt, such as `/grilling`. Only a claude.ai export fills it. Added in 1.9.0."
+          "description": "Names that the user typed as a slash command at the start of a prompt, such as `/grilling`. Only the `claudeChat` block holds it. The `chatGpt` block refuses it. Added in 1.9.0."
         }
       }
     }

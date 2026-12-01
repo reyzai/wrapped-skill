@@ -19,8 +19,39 @@ permissions:
   contents: read # the jobs only clone
 
 jobs:
+  changes:
+    name: Changes
+    runs-on: ubuntu-slim
+    timeout-minutes: 5
+    outputs:
+      docs-only: ${{ steps.diff.outputs.docs-only }}
+    steps:
+      # A push to main skips both steps, so `docs-only` stays empty and every check runs.
+      - if: github.event_name == 'pull_request'
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          # The pull request checks out its merge commit. Its first parent is the tip of the base branch.
+          fetch-depth: 2
+          persist-credentials: false
+      # A docs file is a file that no check reads. oxfmt ignores Markdown, and the tests read only
+      # `skills/wrapped/SKILL.md`, so the pattern leaves out `skills/`.
+      - id: diff
+        if: github.event_name == 'pull_request'
+        run: |
+          files="$(git diff --name-only HEAD^1 HEAD)"
+          if grep -vE "$DOCS" <<< "$files" > /dev/null; then
+            echo 'docs-only=false' >> "$GITHUB_OUTPUT"
+          else
+            echo 'docs-only=true' >> "$GITHUB_OUTPUT"
+          fi
+        env:
+          DOCS: '^([^/]+\.md|docs/.+|assets/.+|LICENSE|\.github/pull_request_template\.md)$'
+
   lint:
     name: Lint
+    needs: changes
+    # A skipped job reports success to a required check. When `changes` fails, Lint still runs.
+    if: ${{ !cancelled() && needs.changes.outputs.docs-only != 'true' }}
     # GitHub's 1-vCPU runner. The job takes seconds, and each runner bills a whole minute.
     runs-on: ubuntu-slim
     timeout-minutes: 5
@@ -39,6 +70,10 @@ jobs:
 
   test:
     name: Test (Node ${{ matrix.node }})
+    needs: changes
+    # A matrix job skipped by its own `if` reports one check with the unexpanded name. So the job
+    # always runs, and each step skips on a docs-only change. Each `Test (Node N)` check then passes.
+    if: ${{ !cancelled() }}
     runs-on: ubuntu-slim
     timeout-minutes: 5
     strategy:
@@ -48,21 +83,26 @@ jobs:
         # The skill's scripts support each of these majors.
         node: [20, 22, 24, 26]
     steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - if: needs.changes.outputs.docs-only != 'true'
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
       # pnpm is a native binary, so it runs beside any Node version. `runtime` puts the matrix Node
       # on PATH. The install only warns that `engines` asks for a newer Node.
-      - uses: pnpm/setup@703c52620218391530e48b9e8870d5c0082e1b9b # v2.1.0
+      - if: needs.changes.outputs.docs-only != 'true'
+        uses: pnpm/setup@703c52620218391530e48b9e8870d5c0082e1b9b # v2.1.0
         with:
           cache: true
           install: false
           runtime: node@${{ matrix.node }}
-      - run: pnpm install --frozen-lockfile --ignore-scripts
+      - if: needs.changes.outputs.docs-only != 'true'
+        run: pnpm install --frozen-lockfile --ignore-scripts
       # Fails the job when another Node on the runner comes first on PATH.
-      - run: |
+      - if: needs.changes.outputs.docs-only != 'true'
+        run: |
           node --version
           test "$(node -p 'process.versions.node.split(".")[0]')" = "$NODE_MAJOR"
         env:
           NODE_MAJOR: ${{ matrix.node }}
-      - run: pnpm test
+      - if: needs.changes.outputs.docs-only != 'true'
+        run: pnpm test

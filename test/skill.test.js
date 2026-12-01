@@ -52,3 +52,39 @@ test('the skill talks in the language of the request and keeps the quotes as typ
   assert.match(language, /language of the request that started this skill/);
   assert.match(language, /Never translate a candidate quote/);
 });
+
+test('the consent step ends on a choice question with a "No" option', async () => {
+  const skill = await readFile(new URL('../skills/wrapped/SKILL.md', import.meta.url), 'utf8');
+  const consent = skill.slice(
+    skill.indexOf('Then ask this choice question'),
+    skill.indexOf('## 2.'),
+  );
+
+  assert.match(consent, /- Option "Yes, go on", with the description: /);
+  assert.match(
+    consent,
+    /- Option "No", with the description: "Nothing is read and nothing is uploaded\."/,
+  );
+});
+
+test('the chat export step recommends to go on without an export', async () => {
+  const skill = await readFile(new URL('../skills/wrapped/SKILL.md', import.meta.url), 'utf8');
+  const exports = skill.slice(skill.indexOf('## 2.'), skill.indexOf('## 3.'));
+
+  assert.match(
+    exports,
+    /- Options: "Go on without it \(recommended\)" and "I have the zip file"\./,
+  );
+});
+
+test('the quote step picks from both kinds and keeps the skip rules', async () => {
+  const skill = await readFile(new URL('../skills/wrapped/SKILL.md', import.meta.url), 'utf8');
+  const quotes = skill.slice(skill.indexOf('## 4.'), skill.indexOf('## 5.'));
+
+  assert.match(quotes, /Pick from both kinds\./);
+  assert.match(quotes, /It is no reason to skip one\. The skip rules below still apply\./);
+  assert.match(
+    quotes,
+    /Skip a candidate with a slur, or with an insult aimed at a group of people\./,
+  );
+});

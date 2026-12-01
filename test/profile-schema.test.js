@@ -197,6 +197,13 @@ test('accepts a 1.7.0 profile with no chat blocks', () => {
   );
 });
 
+test('refuses skills in the ChatGPT block and keeps them in the claude.ai block', () => {
+  const chatGpt = { ...PROFILE.chatGpt, skills: PROFILE.claudeChat.skills };
+
+  assert.equal(validateProfile({ ...PROFILE, chatGpt }), false);
+  assert.ok(validateProfile(PROFILE), JSON.stringify(validateProfile.errors));
+});
+
 test('refuses tokens, sessions or words in a chat block', () => {
   const agentFields = {
     sessions: 2,

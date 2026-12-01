@@ -1608,6 +1608,37 @@ test('ranks the MCP tools and servers of every agent, each call once', async (co
   });
 });
 
+test('counts no MCP server or tool whose name is a host, an address or no plain name', async (context) => {
+  const codexHome = await createTempDir(context);
+
+  const calls = [
+    ['mcp.acme.internal', 'save_issue'],
+    ['git.acme.lan:8080', 'save_issue'],
+    ['localhost:3000', 'save_issue'],
+    ['fe80::1', 'save_issue'],
+    ['ops@acme', 'save_issue'],
+    ['acme/tools', 'save_issue'],
+    ['acme tools', 'save_issue'],
+    ['linear', 'build.acme.local'],
+    ['linear', 'server:9000'],
+  ].map(([server, tool], index) =>
+    toCodexItem('2026-10-01T09:00:00Z', {
+      id: `call-${index}`,
+      server,
+      status: 'completed',
+      tool,
+      type: 'McpToolCall',
+    }),
+  );
+
+  await writeRollout(codexHome, 'thread', [toSessionMeta('thread', 'codex-tui'), ...calls]);
+
+  const profile = await buildProfile(MISSING, codexHome);
+
+  assert.deepEqual(profile.mcpServers.top, [{ name: 'linear', uses: 2 }]);
+  assert.deepEqual(profile.mcpTools.top, []);
+});
+
 const SKIP_WITHOUT_ZSTD = {
   skip: zlib.zstdCompressSync === undefined && 'this Node.js has no zstd',
 };

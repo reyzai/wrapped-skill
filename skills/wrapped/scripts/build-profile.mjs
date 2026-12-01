@@ -561,6 +561,9 @@ class SessionActivity {
   }
 }
 
+// A plain MCP name holds no dot, colon, slash or `@`, so a host, a port or an address never uploads.
+const MCP_NAME_PATTERN = /^[A-Za-z0-9][A-Za-z0-9_-]*$/u;
+
 // An MCP tool name uploads as `<server>__<tool>`, the form of a Claude Code tool name.
 class ToolCallTally {
   #editedFiles = new NameCounter(FILE_NAME_PATTERN);
@@ -573,13 +576,13 @@ class ToolCallTally {
 
   // A person names each server, so a server name that looks like a key or a host drops.
   countMcpToolCall(server, tool) {
-    if (typeof server !== 'string' || isSecretName(server)) {
+    if (!ToolCallTally.#isPlainMcpName(server)) {
       return;
     }
 
     this.#mcpServers.count(server);
 
-    if (typeof tool === 'string' && !isSecretName(tool)) {
+    if (ToolCallTally.#isPlainMcpName(tool)) {
       this.#mcpTools.count(`${server}__${tool}`);
     }
   }
@@ -596,6 +599,10 @@ class ToolCallTally {
       mcpTools: this.#mcpTools.rank(),
       mcpServers: this.#mcpServers.rank(),
     };
+  }
+
+  static #isPlainMcpName(name) {
+    return typeof name === 'string' && MCP_NAME_PATTERN.test(name) && !isSecretName(name);
   }
 }
 

@@ -313,8 +313,11 @@ test('samples every repeated prompt, the ten newest other ones and the short one
 
 test('samples the newest prompts as recent after the quote pool is full', async (context) => {
   const machine = await createMachine(context);
+  // A prompt with a paste fills the pool as a use, but it skips the scrub and has no word to count.
+  // So the fill stays cheap.
   const oldPrompts = Array.from({ length: 100_000 }, (_, index) => ({
-    display: `old prompt number ${index}`,
+    display: String(index),
+    pastedContents: { 1: { content: 'log', type: 'text' } },
   }));
 
   await writePromptHistory(machine, [...oldPrompts, { display: 'why is the newest one red' }]);

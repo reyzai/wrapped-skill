@@ -96,8 +96,22 @@ const PROFILE = {
     shellCommands: { distinctNames: 1, top: [{ name: 'git status', uses: 2 }], uses: 2 },
     editedFiles: { distinctNames: 1, top: [{ name: 'README.md', uses: 1 }], uses: 1 },
   },
+  claudeChat: {
+    activeDays: 1,
+    promptHistoryPeriod: { end: '2026-09-12', start: '2026-09-12' },
+    prompts: 2,
+    promptsByHour: [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 2, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0],
+    promptsByWeekday: [0, 0, 0, 0, 0, 2, 0],
+  },
+  chatGpt: {
+    activeDays: 1,
+    promptHistoryPeriod: { end: '2026-08-03', start: '2026-08-03' },
+    prompts: 1,
+    promptsByHour: [0, 0, 0, 0, 0, 0, 0, 0, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0],
+    promptsByWeekday: [1, 0, 0, 0, 0, 0, 0],
+  },
   ownerName: 'Ada Lovelace',
-  schemaVersion: '1.7.0',
+  schemaVersion: '1.8.0',
 };
 
 const FIELDS_ADDED_IN_1_3_0 = [
@@ -148,6 +162,26 @@ function withSkillName(name) {
 
 test('accepts a complete profile', () => {
   assert.ok(validate(PROFILE), JSON.stringify(validate.errors));
+});
+
+test('accepts a 1.7.0 profile with no chat blocks', () => {
+  const { chatGpt: _chatGpt, claudeChat: _claudeChat, ...profile } = PROFILE;
+
+  assert.ok(validate({ ...profile, schemaVersion: '1.7.0' }), JSON.stringify(validate.errors));
+});
+
+test('refuses tokens, sessions or words in a chat block', () => {
+  const agentFields = {
+    sessions: 2,
+    tokens: PROFILE.codex.tokens,
+    topWords: PROFILE.claudeCode.topWords,
+  };
+
+  for (const [field, value] of Object.entries(agentFields)) {
+    const chatGpt = { ...PROFILE.chatGpt, [field]: value };
+
+    assert.equal(validate({ ...PROFILE, chatGpt }), false, field);
+  }
 });
 
 test('accepts a 1.6.0 profile with no weekday counts', () => {
@@ -410,7 +444,7 @@ test('accepts a profile with only the Codex CLI block', () => {
   assert.ok(validate(profile), JSON.stringify(validate.errors));
 });
 
-test('refuses a profile with no agent block', () => {
+test('refuses a profile with no agent block, even with chat blocks', () => {
   const { claudeCode: _claudeCode, codex: _codex, ...profile } = PROFILE;
 
   assert.equal(validate(profile), false);

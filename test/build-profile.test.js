@@ -7,6 +7,7 @@ import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { test } from 'node:test';
 import { promisify } from 'node:util';
+import zlib from 'node:zlib';
 
 const SCRIPT = new URL('../skills/wrapped/scripts/build-profile.mjs', import.meta.url).pathname;
 const FIXTURES = new URL('fixtures/', import.meta.url).pathname;
@@ -23,7 +24,12 @@ const runScript = promisify(execFile);
 
 async function buildProfile(claudeConfigDir, codexHome = MISSING) {
   const { stdout } = await runScript(process.execPath, [SCRIPT], {
-    env: { CLAUDE_CONFIG_DIR: claudeConfigDir, CODEX_HOME: codexHome, TZ: TIME_ZONE },
+    env: {
+      HOME: MISSING,
+      CLAUDE_CONFIG_DIR: claudeConfigDir,
+      CODEX_HOME: codexHome,
+      TZ: TIME_ZONE,
+    },
   });
 
   return JSON.parse(stdout);
@@ -37,23 +43,42 @@ async function createTempDir(context) {
   return tempDir;
 }
 
-async function writeRollout(codexHome, threadId, records) {
-  const dayDir = join(codexHome, 'sessions', '2026', '10', '01');
-  const lines = records.map((record) => JSON.stringify(record));
+function toJsonLines(records) {
+  return `${records.map((record) => JSON.stringify(record)).join('\n')}\n`;
+}
 
-  await mkdir(dayDir, { recursive: true });
-  await writeFile(
-    join(dayDir, `rollout-2026-10-01T12-00-00-${threadId}.jsonl`),
-    `${lines.join('\n')}\n`,
-  );
+const DAY_FOLDER = join('sessions', '2026', '10', '01');
+const ARCHIVE_FOLDER = 'archived_sessions';
+
+function toRolloutPath(codexHome, folder, threadId) {
+  return join(codexHome, folder, `rollout-2026-10-01T12-00-00-${threadId}.jsonl`);
+}
+
+async function writeHistoryFile(path, content) {
+  await mkdir(dirname(path), { recursive: true });
+  await writeFile(path, content);
+}
+
+async function writeRollout(codexHome, threadId, records) {
+  await writeHistoryFile(toRolloutPath(codexHome, DAY_FOLDER, threadId), toJsonLines(records));
+}
+
+function toSessionMeta(threadId, originator) {
+  return {
+    payload: { id: threadId, originator, source: 'cli' },
+    timestamp: '2026-10-01T09:00:00Z',
+    type: 'session_meta',
+  };
+}
+
+function toUserMessage(timestamp, message) {
+  return { payload: { message, type: 'user_message' }, timestamp, type: 'event_msg' };
 }
 
 async function writeTranscript(claudeConfigDir, sessionPath, records) {
   const path = join(claudeConfigDir, 'projects', '-home-dev-shop', `${sessionPath}.jsonl`);
-  const lines = records.map((record) => JSON.stringify(record));
 
-  await mkdir(dirname(path), { recursive: true });
-  await writeFile(path, `${lines.join('\n')}\n`);
+  await writeHistoryFile(path, toJsonLines(records));
 }
 
 function toTranscriptRecord(type, time) {
@@ -111,6 +136,150 @@ test('counts the sessions, the prompts and the active days', async () => {
   assert.equal(claudeCode.sessions, 2);
   assert.equal(claudeCode.prompts, 6);
   assert.equal(claudeCode.activeDays, 4);
+});
+
+function toTypedRecord(timestamp, content, fields) {
+  return {
+    isSidechain: false,
+    message: { content, role: 'user' },
+    timestamp,
+    type: 'user',
+    ...fields,
+  };
+}
+
+test('counts the typed prompts of a Claude Code session that history.jsonl does not hold', async (context) => {
+  const claudeConfigDir = await createTempDir(context);
+  const desktopFields = { entrypoint: 'claude-desktop' };
+
+  await writeTranscript(claudeConfigDir, 'desktop-session', [
+    toTypedRecord('2026-10-01T09:00:00Z', 'tidy the cart', desktopFields),
+    toTypedRecord(
+      '2026-10-01T09:01:00Z',
+      [{ text: 'add a cart test', type: 'text' }],
+      desktopFields,
+    ),
+    toTypedRecord(
+      '2026-10-02T09:02:00Z',
+      '<command-name>/review</command-name>\n<command-args>src/cart.ts</command-args>',
+      desktopFields,
+    ),
+    toTypedRecord('2026-10-02T09:03:00Z', '<command-name>/clear</command-name>', desktopFields),
+    toTypedRecord('2026-10-02T09:04:00Z', '<bash-input>git status</bash-input>', desktopFields),
+    toTypedRecord(
+      '2026-10-02T09:05:00Z',
+      '<task-notification>done</task-notification>',
+      desktopFields,
+    ),
+    toTypedRecord(
+      '2026-10-02T09:06:00Z',
+      [{ text: '[Request interrupted by user]', type: 'text' }],
+      desktopFields,
+    ),
+    toTypedRecord(
+      '2026-10-02T09:07:00Z',
+      [{ content: 'ok', tool_use_id: 'toolu_1', type: 'tool_result' }],
+      desktopFields,
+    ),
+    toTypedRecord('2026-10-02T09:08:00Z', 'Base directory for this skill', {
+      ...desktopFields,
+      isMeta: true,
+    }),
+    toTypedRecord('2026-10-02T09:09:00Z', 'This session is being continued', {
+      ...desktopFields,
+      isCompactSummary: true,
+    }),
+    toTypedRecord('2026-10-02T09:10:00Z', 'tidy the cart', { ...desktopFields, isSidechain: true }),
+  ]);
+
+  const { claudeCode } = await buildProfile(claudeConfigDir);
+
+  assert.equal(claudeCode.prompts, 3);
+  assert.equal(claudeCode.activeDays, 2);
+  assert.deepEqual(claudeCode.topWords, [
+    { uses: 1, word: 'add' },
+    { uses: 1, word: 'test' },
+    { uses: 1, word: 'tidy' },
+  ]);
+});
+
+test('counts the prompts of a Claude Code session that history.jsonl holds once', async (context) => {
+  const claudeConfigDir = await createTempDir(context);
+
+  await writeFile(
+    join(claudeConfigDir, 'history.jsonl'),
+    toJsonLines([
+      { display: 'fix the login bug', sessionId: 'cli-session', timestamp: 1790834400000 },
+    ]),
+  );
+
+  await writeTranscript(claudeConfigDir, 'cli-session', [
+    toTypedRecord('2026-10-01T06:00:00Z', 'fix the login bug', { entrypoint: 'cli' }),
+  ]);
+
+  const { claudeCode } = await buildProfile(claudeConfigDir);
+
+  assert.equal(claudeCode.prompts, 1);
+  assert.equal(claudeCode.repeatedPrompts, 0);
+});
+
+test('counts the session and the tokens of a programmatic Claude Code session, and no prompt', async (context) => {
+  const claudeConfigDir = await createTempDir(context);
+  const reply = { ...toTranscriptRecord('assistant', '09:02'), entrypoint: 'sdk-cli' };
+
+  await writeTranscript(claudeConfigDir, 'sdk-session', [
+    toTypedRecord('2026-10-01T09:00:00Z', 'review the cart', { entrypoint: 'sdk-py' }),
+    toTypedRecord('2026-10-01T09:01:00Z', 'review the cart', { entrypoint: 'sdk-cli' }),
+    reply,
+  ]);
+
+  const { claudeCode } = await buildProfile(claudeConfigDir);
+
+  assert.equal(claudeCode.sessions, 1);
+  assert.equal(claudeCode.tokens.output, 1);
+  assert.equal(claudeCode.prompts, 0);
+});
+
+// Claude Desktop keeps a Claude Code config folder for each Cowork session and for its agent.
+const COWORK_ORG_DIR = join(
+  'Library',
+  'Application Support',
+  'Claude',
+  'local-agent-mode-sessions',
+  'account',
+  'org',
+);
+
+test('counts the sessions, the tokens and the prompts of Claude Desktop Cowork', async (context) => {
+  const home = await createTempDir(context);
+  const orgDir = join(home, COWORK_ORG_DIR);
+  const coworkFields = { entrypoint: 'local-agent' };
+  const reply = { ...toTranscriptRecord('assistant', '09:02'), ...coworkFields };
+
+  const sessionPath = join(orgDir, 'local_a', '.claude', 'projects', '-outputs', 'session-a.jsonl');
+  const agentPath = join(orgDir, 'agent', 'local_ditto_b', '.claude', 'projects', '-b', 'b.jsonl');
+
+  await writeHistoryFile(
+    sessionPath,
+    toJsonLines([toTypedRecord('2026-10-01T09:00:00Z', 'tidy the cart', coworkFields), reply]),
+  );
+
+  await writeHistoryFile(
+    agentPath,
+    toJsonLines([toTypedRecord('2026-10-02T09:00:00Z', 'plan the week', coworkFields), reply]),
+  );
+
+  await writeHistoryFile(join(orgDir, 'local_a', 'audit.jsonl'), toJsonLines([reply, reply]));
+
+  const { stdout } = await runScript(process.execPath, [SCRIPT], {
+    env: { HOME: home, CLAUDE_CONFIG_DIR: MISSING, CODEX_HOME: MISSING, TZ: TIME_ZONE },
+  });
+
+  const { claudeCode } = JSON.parse(stdout);
+
+  assert.equal(claudeCode.sessions, 2);
+  assert.equal(claudeCode.tokens.output, 2);
+  assert.equal(claudeCode.prompts, 2);
 });
 
 test('counts a slash command with text after it as a prompt too', async (context) => {
@@ -652,7 +821,7 @@ test('stops with a message and prints no profile on a machine with no history', 
     await assert.rejects(buildProfile(claudeConfigDir), (error) => {
       assert.equal(error.code, 1);
       assert.equal(error.stdout, '');
-      assert.match(error.stderr, /^Found no Claude Code or Codex CLI history/u);
+      assert.match(error.stderr, /^Found no Claude Code or Codex history/u);
 
       return true;
     });
@@ -663,7 +832,12 @@ test('writes no output file on a machine with no history', async (context) => {
   const output = join(await createTempDir(context), 'profile.json');
 
   const run = runScript(process.execPath, [SCRIPT, '--output', output], {
-    env: { CLAUDE_CONFIG_DIR: `${FIXTURES}empty`, CODEX_HOME: MISSING, TZ: TIME_ZONE },
+    env: {
+      HOME: MISSING,
+      CLAUDE_CONFIG_DIR: `${FIXTURES}empty`,
+      CODEX_HOME: MISSING,
+      TZ: TIME_ZONE,
+    },
   });
 
   await assert.rejects(run, { code: 1 });
@@ -696,7 +870,12 @@ test('writes the profile to the output path and nothing to stdout', async (conte
   const output = join(await createTempDir(context), 'profile.json');
 
   const { stdout } = await runScript(process.execPath, [SCRIPT, '--output', output], {
-    env: { CLAUDE_CONFIG_DIR: `${FIXTURES}history`, CODEX_HOME: MISSING, TZ: TIME_ZONE },
+    env: {
+      HOME: MISSING,
+      CLAUDE_CONFIG_DIR: `${FIXTURES}history`,
+      CODEX_HOME: MISSING,
+      TZ: TIME_ZONE,
+    },
   });
 
   const profile = JSON.parse(await readFile(output, 'utf8'));
@@ -1036,6 +1215,226 @@ test('gives one profile with both agents and counts a shared active day once', a
   assert.equal(profile.activeDays, 5);
 });
 
+const SKIP_WITHOUT_ZSTD = {
+  skip: zlib.zstdCompressSync === undefined && 'this Node.js has no zstd',
+};
+
+function toDesktopThread(threadId, time) {
+  return [toSessionMeta(threadId, 'Codex Desktop'), toTokenCount(`2026-10-01T${time}:00Z`, 100)];
+}
+
+test('counts a Codex rollout that Codex compressed', SKIP_WITHOUT_ZSTD, async (context) => {
+  const codexHome = await createTempDir(context);
+  const rolloutPath = `${toRolloutPath(codexHome, DAY_FOLDER, 'thread')}.zst`;
+
+  await writeHistoryFile(
+    rolloutPath,
+    zlib.zstdCompressSync(toJsonLines(toDesktopThread('thread', '09:01'))),
+  );
+
+  const { codex } = await buildProfile(MISSING, codexHome);
+
+  assert.equal(codex.sessions, 1);
+  assert.equal(codex.tokens.input, 100);
+});
+
+test(
+  'reads only the plain rollout when its compressed copy is beside it',
+  SKIP_WITHOUT_ZSTD,
+  async (context) => {
+    const codexHome = await createTempDir(context);
+    const rolloutPath = toRolloutPath(codexHome, DAY_FOLDER, 'thread');
+    const compressedThread = [
+      toSessionMeta('thread', 'Codex Desktop'),
+      toTokenCount('2026-10-01T09:01:00Z', 900),
+    ];
+
+    await writeRollout(codexHome, 'thread', toDesktopThread('thread', '09:01'));
+    await writeHistoryFile(
+      `${rolloutPath}.zst`,
+      zlib.zstdCompressSync(toJsonLines(compressedThread)),
+    );
+
+    const { codex } = await buildProfile(MISSING, codexHome);
+
+    assert.equal(codex.sessions, 1);
+    assert.equal(codex.tokens.input, 100);
+  },
+);
+
+test(
+  'skips a broken compressed rollout and counts the rest',
+  SKIP_WITHOUT_ZSTD,
+  async (context) => {
+    const codexHome = await createTempDir(context);
+    const brokenPath = `${toRolloutPath(codexHome, DAY_FOLDER, 'broken')}.zst`;
+
+    await writeRollout(codexHome, 'thread', toDesktopThread('thread', '09:01'));
+    await writeHistoryFile(brokenPath, 'no zstd frame');
+
+    const { codex } = await buildProfile(MISSING, codexHome);
+
+    assert.equal(codex.sessions, 1);
+  },
+);
+
+// A preload that deletes the zstd reader makes Node.js 26 act as a Node.js older than 22.15.
+async function runScriptWithoutZstd(context, codexHome) {
+  const zstdRemovalPreloadPath = join(await createTempDir(context), 'remove-zstd.cjs');
+
+  await writeFile(zstdRemovalPreloadPath, "delete require('node:zlib').createZstdDecompress;\n");
+
+  const { stderr, stdout } = await runScript(
+    process.execPath,
+    ['--require', zstdRemovalPreloadPath, SCRIPT],
+    { env: { HOME: MISSING, CLAUDE_CONFIG_DIR: MISSING, CODEX_HOME: codexHome, TZ: TIME_ZONE } },
+  );
+
+  return { profile: JSON.parse(stdout), stderr };
+}
+
+test('skips the compressed rollouts on a Node.js with no zstd and names their count', async (context) => {
+  const codexHome = await createTempDir(context);
+
+  await writeRollout(codexHome, 'thread', toDesktopThread('thread', '09:01'));
+  await writeHistoryFile(`${toRolloutPath(codexHome, DAY_FOLDER, 'old-a')}.zst`, 'frame');
+  await writeHistoryFile(`${toRolloutPath(codexHome, ARCHIVE_FOLDER, 'old-b')}.zst`, 'frame');
+
+  const { profile, stderr } = await runScriptWithoutZstd(context, codexHome);
+
+  assert.equal(profile.codex.sessions, 1);
+  assert.equal(
+    stderr,
+    'Skipped compressed Codex session files: 2. Node.js 22.15 or newer reads them.\n',
+  );
+});
+
+test('reads the plain session file of a thread whose archived copy is compressed, with no zstd', async (context) => {
+  const codexHome = await createTempDir(context);
+  const archivedPath = `${toRolloutPath(codexHome, ARCHIVE_FOLDER, 'thread')}.zst`;
+
+  await writeRollout(codexHome, 'thread', toDesktopThread('thread', '09:01'));
+  await writeHistoryFile(archivedPath, 'frame');
+
+  const { profile, stderr } = await runScriptWithoutZstd(context, codexHome);
+
+  assert.equal(profile.codex.sessions, 1);
+  assert.equal(stderr, '');
+});
+
+test('counts an archived Codex thread', async (context) => {
+  const codexHome = await createTempDir(context);
+  const archivedPath = toRolloutPath(codexHome, ARCHIVE_FOLDER, 'thread');
+
+  await writeHistoryFile(archivedPath, toJsonLines(toDesktopThread('thread', '09:01')));
+
+  const { codex } = await buildProfile(MISSING, codexHome);
+
+  assert.equal(codex.sessions, 1);
+});
+
+test('counts a Codex thread in both the session and the archive folder once', async (context) => {
+  const codexHome = await createTempDir(context);
+  const archivedPath = toRolloutPath(codexHome, ARCHIVE_FOLDER, 'thread');
+
+  await writeRollout(codexHome, 'thread', toDesktopThread('thread', '09:01'));
+  await writeHistoryFile(archivedPath, toJsonLines(toDesktopThread('thread', '09:01')));
+
+  const { codex } = await buildProfile(MISSING, codexHome);
+
+  assert.equal(codex.sessions, 1);
+  assert.equal(codex.tokens.input, 100);
+});
+
+test('counts the session and the tokens of a programmatic Codex thread, and no prompt', async (context) => {
+  const codexHome = await createTempDir(context);
+  const originators = ['Claude Code', 'codex_exec', 'codex_sdk_ts', 'codex-tui', 'codex_cli_rs'];
+
+  for (const [index, originator] of originators.entries()) {
+    await writeRollout(codexHome, `thread-${index}`, [
+      toSessionMeta(`thread-${index}`, originator),
+      toUserMessage('2026-10-01T09:00:00Z', 'review the cart service'),
+      toTokenCount('2026-10-01T09:01:00Z', 100),
+    ]);
+  }
+
+  const { codex } = await buildProfile(MISSING, codexHome);
+
+  assert.equal(codex.sessions, 5);
+  assert.equal(codex.tokens.input, 500);
+  assert.equal(codex.prompts, 2);
+});
+
+test('counts the typed prompts of a Codex thread that history.jsonl does not hold', async (context) => {
+  const codexHome = await createTempDir(context);
+
+  await writeRollout(codexHome, 'desktop', [
+    ...toDesktopThread('desktop', '09:01'),
+    toUserMessage('2026-10-01T09:02:00Z', 'rename the cart service'),
+    toUserMessage(
+      '2026-10-01T09:03:00Z',
+      '<realtime_delegation>check the cart</realtime_delegation>',
+    ),
+    toUserMessage('2026-10-02T09:04:00Z', '!ls'),
+  ]);
+
+  await writeRollout(codexHome, 'terminal', [
+    toSessionMeta('terminal', 'codex-tui'),
+    toUserMessage('2026-10-03T09:00:00Z', 'why does the build fail'),
+  ]);
+
+  await writeFile(
+    join(codexHome, 'history.jsonl'),
+    toJsonLines([{ session_id: 'terminal', text: 'why does the build fail', ts: 1791018000 }]),
+  );
+
+  const { codex } = await buildProfile(MISSING, codexHome);
+
+  assert.equal(codex.prompts, 2);
+  assert.equal(codex.activeDays, 2);
+  assert.deepEqual(codex.promptHistoryPeriod, { end: '2026-10-03', start: '2026-10-01' });
+});
+
+test('counts no prompt that a Codex thread gave its subagent', async (context) => {
+  const codexHome = await createTempDir(context);
+  const subagentSource = { subagent: { thread_spawn: { depth: 1, parent_thread_id: 'parent' } } };
+  const subagentMeta = { id: 'subagent', originator: 'Codex Desktop', source: subagentSource };
+
+  await writeRollout(codexHome, 'subagent', [
+    { payload: subagentMeta, timestamp: '2026-10-01T09:00:00Z', type: 'session_meta' },
+    toUserMessage('2026-10-01T09:01:00Z', 'review the cart service'),
+  ]);
+
+  const { codex } = await buildProfile(MISSING, codexHome);
+
+  assert.equal(codex.prompts, 0);
+});
+
+test('counts the prompts of a Codex fork from the end of its copy', async (context) => {
+  const codexHome = await createTempDir(context);
+  const forkMeta = {
+    forked_from_id: 'parent',
+    id: 'fork',
+    originator: 'Codex Desktop',
+    source: 'cli',
+  };
+
+  await writeRollout(codexHome, 'fork', [
+    { payload: forkMeta, timestamp: '2026-10-01T09:05:00Z', type: 'session_meta' },
+    toUserMessage('2026-10-01T08:00:00Z', 'rename the cart service'),
+    {
+      payload: { thread_id: 'fork', type: 'thread_settings_applied' },
+      timestamp: '2026-10-01T09:05:00Z',
+      type: 'event_msg',
+    },
+    toUserMessage('2026-10-01T09:06:00Z', 'now the total'),
+  ]);
+
+  const { codex } = await buildProfile(MISSING, codexHome);
+
+  assert.equal(codex.prompts, 1);
+});
+
 test('counts a command only when it is built in or a transcript shows it', async (context) => {
   const claudeConfigDir = await createTempDir(context);
 
@@ -1139,7 +1538,7 @@ test('skips a history file that the script cannot read and counts the rest', asy
   const { claudeCode } = await buildProfile(claudeConfigDir);
 
   assert.equal(claudeCode.sessions, 1);
-  assert.equal(claudeCode.prompts, 0);
+  assert.equal(claudeCode.prompts, 1);
 });
 
 test('prints one error line and no stack for a wrong option', async () => {
@@ -1158,7 +1557,12 @@ test('runs when the skill folder is a link, as a skills install makes it', async
   await symlink(SCRIPT, linkedScript);
 
   const { stdout } = await runScript(process.execPath, [linkedScript], {
-    env: { CLAUDE_CONFIG_DIR: `${FIXTURES}history`, CODEX_HOME: MISSING, TZ: TIME_ZONE },
+    env: {
+      HOME: MISSING,
+      CLAUDE_CONFIG_DIR: `${FIXTURES}history`,
+      CODEX_HOME: MISSING,
+      TZ: TIME_ZONE,
+    },
   });
 
   assert.equal(JSON.parse(stdout).claudeCode.sessions, 2);

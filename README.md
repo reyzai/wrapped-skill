@@ -5,6 +5,7 @@
 *Turn your Claude and Codex history into a story that you can share.*
 
 [![CI](https://img.shields.io/github/actions/workflow/status/reyzai/wrapped-skill/ci.yml?branch=main&style=flat-square&label=CI)](https://github.com/reyzai/wrapped-skill/actions/workflows/ci.yml)
+[![Release](https://img.shields.io/github/v/release/reyzai/wrapped-skill?style=flat-square)](https://github.com/reyzai/wrapped-skill/releases)
 ![Node.js 20+](https://img.shields.io/badge/Node.js-20%2B-555?style=flat-square&logo=nodedotjs)
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue?style=flat-square)](LICENSE)
 
@@ -28,6 +29,12 @@ npx skills add reyzai/wrapped-skill -g
 ```
 
 The [skills CLI](https://github.com/vercel-labs/skills) installs it for Claude Code, Codex and the other agents that you pick. With `-g`, it goes to your home folder, so every project and the desktop apps find it: the Code tab of Claude Desktop and the Codex app. Without `-g`, only the current folder has it.
+
+To pin a release, add its tag:
+
+```sh
+npx skills add reyzai/wrapped-skill@v1.0.0 --skill wrapped -g
+```
 
 Then ask your agent for your Wrapped, in the terminal or in the desktop app. You can also start the skill by its name: `/wrapped` in Claude Code, `$wrapped` in Codex.
 

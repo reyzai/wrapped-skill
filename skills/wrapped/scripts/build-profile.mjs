@@ -6,15 +6,25 @@ import { basename, dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { parseArgs, promisify } from 'node:util';
 
+import {
+  ChatExportError,
+  MAX_CONVERSATION_BYTES,
+  readConversationsAndCountPrompts,
+  toChatGptUserMessages,
+  toClaudeChatUserMessages,
+} from './chat-exports.mjs';
 import { FILE_NAME_PATTERN, toFileName } from './file-names.mjs';
 import {
+  CAN_READ_ZSTD,
   COMMAND_PATTERN,
   hashPrompt,
   isPrompt,
   isUsableTime,
+  MS_PER_SECOND,
   parseRecord,
   readLines,
   SKIPPED_READ_ERRORS,
+  ZSTD_EXTENSION,
 } from './history.mjs';
 import { hasAbsolutelyRight, hasApology, hasPlease, hasSwearWord, hasThanks } from './phrases.mjs';
 import { describeSample, PickError, pickQuotes, readQuoteSample } from './quotes.mjs';
@@ -27,7 +37,7 @@ import {
 import { readWordSets, WordCounter } from './top-words.mjs';
 
 // The `$id` of `schema/profile.schema.json` holds the same version.
-export const SCHEMA_VERSION = '1.7.0';
+export const SCHEMA_VERSION = '1.8.0';
 
 // The schema holds the same cap.
 export const MAX_OWNER_NAME_LENGTH = 100;
@@ -67,7 +77,6 @@ const MAX_DISTINCT_NAMES = 1000;
 
 const HOURS_PER_DAY = 24;
 const DAYS_PER_WEEK = 7;
-const MS_PER_SECOND = 1000;
 
 // Two records of a session less than 15 minutes apart mark active time between them. WakaTime
 // counts its heartbeats with the same default timeout.
@@ -83,8 +92,23 @@ const TRANSCRIPT_EXTENSION = '.jsonl';
 // The set keeps one hash for each distinct prompt. It ignores a new prompt past this bound.
 const MAX_DISTINCT_PROMPTS = 100_000;
 
-// Claude Code writes the slash command that the developer typed in this tag.
+// Claude Code writes the slash command that the developer typed in this tag, and its arguments in
+// the next one.
 const TYPED_COMMAND_PATTERN = /<command-name>\/([^<]+)<\/command-name>/u;
+const TYPED_COMMAND_ARGS_PATTERN = /<command-args>([\s\S]*?)<\/command-args>/u;
+
+// Claude Code and Codex inject tags before a typed prompt or in place of one, such as the output of
+// a bash mode command or a task notification.
+const INJECTED_TAGS_PATTERN = /^(?:\s*<([\w-]+)[^>]*>[\s\S]*?<\/\1>)+/u;
+
+// A program wrote the prompts of a programmatic session, so its session and tokens count and its
+// prompts do not. Claude Code marks one that the Agent SDK or print mode (`claude -p`) started with
+// an `sdk-` entry point. A Codex app-server client names its own originator and writes the source
+// `vscode`, so only the originator marks one that `codex exec`, an SDK, the MCP server or another
+// agent, such as Claude Code, started.
+const PROGRAMMATIC_ENTRYPOINT_PREFIX = 'sdk-';
+const PROGRAMMATIC_ORIGINATOR_PATTERN =
+  /^(?:codex_exec|codex_mcp_server|codex_sdk_\w+|codex-app-server-sdk|Claude Code)$/u;
 
 // The built-in commands of Claude Code. Some of them, such as `/resume`, write no transcript record.
 // A command of `history.jsonl` counts only when it is one of these or a transcript shows it, so a
@@ -191,6 +215,18 @@ class NameCounter {
     return this.#usesByName.has(name);
   }
 
+  select(isKept) {
+    const selected = new NameCounter(this.#namePattern);
+
+    for (const [name, uses] of this.#usesByName) {
+      if (isKept(name)) {
+        selected.#add(name, uses);
+      }
+    }
+
+    return selected;
+  }
+
   rank() {
     const ranked = [...this.#usesByName]
       .map(([name, uses]) => ({ name, uses }))
@@ -253,8 +289,11 @@ class TimeRange {
 }
 
 // Each agent counts its prompts by the same rules. A bare slash command, bash mode input and a
-// bare `exit` or `quit` are not prompts.
+// bare `exit` or `quit` are not prompts. A session that `history.jsonl` holds takes its prompts from
+// there. Any other session, such as one of a desktop app, takes them from its transcript.
 class PromptTally {
+  // Bound: one id for each session in `history.jsonl`.
+  #historySessionIds = new Set();
   // One entry for each local day with a prompt.
   #days = new Set();
   #promptsByHour = Array.from({ length: HOURS_PER_DAY }, () => 0);
@@ -293,6 +332,16 @@ class PromptTally {
     this.#promptsWithSwearWord += Number(hasSwearWord(text));
   }
 
+  addHistorySessionId(sessionId) {
+    if (typeof sessionId === 'string') {
+      this.#historySessionIds.add(sessionId);
+    }
+  }
+
+  hasHistorySessionId(sessionId) {
+    return this.#historySessionIds.has(sessionId);
+  }
+
   toBlockFields() {
     return {
       promptHistoryPeriod: this.#range.toPeriod(),
@@ -315,6 +364,27 @@ class PromptTally {
 
   static countActiveDays(tallies) {
     return new Set(tallies.flatMap((tally) => [...tally.#days])).size;
+  }
+}
+
+class PromptAndWordTally extends PromptTally {
+  #words;
+
+  constructor(wordSets) {
+    super();
+    this.#words = new WordCounter(wordSets);
+  }
+
+  add(text, time) {
+    super.add(text, time);
+
+    if (isPrompt(text)) {
+      this.#words.count(text);
+    }
+  }
+
+  toWordFields() {
+    return { ...super.toWordFields(), topWords: this.#words.rank() };
   }
 }
 
@@ -360,34 +430,29 @@ async function listEntries(directory) {
   }
 }
 
-async function readClaudePromptHistory(claudeConfigDir, { knownSkillNames, typedCommandNames }) {
-  const commands = new NameCounter(NAME_PATTERN);
-  const promptTally = new PromptTally();
-  const words = new WordCounter(await readWordSets());
+async function readClaudePromptHistory(claudeConfigDir) {
+  const slashCommands = new NameCounter(NAME_PATTERN);
+  const promptTally = new PromptAndWordTally(await readWordSets());
 
   for await (const line of readLines(join(claudeConfigDir, 'history.jsonl'))) {
     const entry = parseRecord(line);
+
+    promptTally.addHistorySessionId(entry?.sessionId);
 
     if (typeof entry?.display !== 'string' || !isUsableTime(entry.timestamp)) {
       continue;
     }
 
     const name = COMMAND_PATTERN.exec(entry.display)?.[1];
-    const isKnownCommand =
-      name !== undefined && (BUILT_IN_COMMANDS.has(name) || typedCommandNames.has(name));
 
-    if (isKnownCommand && !knownSkillNames.has(name) && !hasKeyShape(name)) {
-      commands.count(name);
+    if (name !== undefined && !hasKeyShape(name)) {
+      slashCommands.count(name);
     }
 
     promptTally.add(entry.display, entry.timestamp);
-
-    if (isPrompt(entry.display)) {
-      words.count(entry.display);
-    }
   }
 
-  return { commands, promptTally, words };
+  return { promptTally, slashCommands };
 }
 
 // Codex CLI keeps no slash command in its history, and it writes `ts` in seconds.
@@ -396,6 +461,8 @@ async function readCodexPromptHistory(codexHome) {
 
   for await (const line of readLines(join(codexHome, 'history.jsonl'))) {
     const entry = parseRecord(line);
+
+    promptTally.addHistorySessionId(entry?.session_id);
 
     if (typeof entry?.text === 'string' && isUsableTime(entry.ts * MS_PER_SECOND)) {
       promptTally.add(entry.text, entry.ts * MS_PER_SECOND);
@@ -699,15 +766,53 @@ class AgentPhraseCounter {
   }
 }
 
+function isMainUserRecord(record) {
+  return record?.type === 'user' && record.isSidechain !== true;
+}
+
 function toTypedCommand(record) {
-  const isTyped = record?.type === 'user' && record.isMeta !== true && record.isSidechain !== true;
+  const isTyped = isMainUserRecord(record) && record.isMeta !== true;
 
   return isTyped ? TYPED_COMMAND_PATTERN.exec(toText(record.message))?.[1] : undefined;
 }
 
+function toTypedText(text) {
+  const typedText = text.replace(INJECTED_TAGS_PATTERN, '').trim();
+
+  if (typedText === '') {
+    return undefined;
+  }
+
+  return typedText;
+}
+
+// A typed prompt of the main thread, as `history.jsonl` would show it. A slash command keeps its
+// arguments, so `isPrompt` judges it as it judges a line of `history.jsonl`.
+function toTypedPrompt(record) {
+  if (!isMainUserRecord(record) || record.isMeta === true || record.isCompactSummary === true) {
+    return undefined;
+  }
+
+  if (String(record.entrypoint).startsWith(PROGRAMMATIC_ENTRYPOINT_PREFIX)) {
+    return undefined;
+  }
+
+  const text = toText(record.message);
+  const command = toTypedCommand(record);
+
+  if (command !== undefined) {
+    return `/${command} ${TYPED_COMMAND_ARGS_PATTERN.exec(text)?.[1] ?? ''}`.trim();
+  }
+
+  if (text.startsWith(INTERRUPT_PREFIX)) {
+    return undefined;
+  }
+
+  return toTypedText(text);
+}
+
 function isSkillText(record) {
-  const isMainMeta =
-    record?.type === 'user' && record.isMeta === true && record.isSidechain !== true;
+  const isMainMeta = isMainUserRecord(record) && record.isMeta === true;
 
   return isMainMeta && toText(record.message).startsWith(SKILL_TEXT_PREFIX);
 }
@@ -724,7 +829,7 @@ function countClaudeToolCall(block, { calledSkillNames, toolCalls }) {
   }
 }
 
-async function readSession(transcripts) {
+async function readSessionAndCountPrompts(sessionId, transcripts, promptTally) {
   // Claude Code writes one record for each content block of a message. A forked subagent copies
   // the records of its parent. Each copy repeats the message id with a usage snapshot. The last
   // snapshot holds the most output tokens.
@@ -741,6 +846,7 @@ async function readSession(transcripts) {
   const activity = new SessionActivity();
   const stops = new StopCounter();
   const agentPhrases = new AgentPhraseCounter();
+  const countsPrompts = !promptTally.hasHistorySessionId(sessionId);
 
   for (const transcript of transcripts) {
     let previousCommand;
@@ -748,9 +854,14 @@ async function readSession(transcripts) {
     for await (const line of readLines(transcript)) {
       const record = parseRecord(line);
       const time = Date.parse(record?.timestamp);
+      const typedPrompt = countsPrompts ? toTypedPrompt(record) : undefined;
 
       range.include(time);
       activity.include(time);
+
+      if (typedPrompt !== undefined && isUsableTime(time)) {
+        promptTally.add(typedPrompt, time);
+      }
 
       // A typed skill writes its command record and then its text record. The text record of a
       // Skill tool call comes after the tool result instead, so the agent's own skills never count.
@@ -840,11 +951,40 @@ async function listSessionTranscripts(projectDir) {
     transcriptsBySession.set(sessionId, transcripts);
   }
 
-  return transcriptsBySession.values();
+  return transcriptsBySession.entries();
 }
 
-async function readTranscripts(claudeConfigDir) {
-  const projectsDir = join(claudeConfigDir, 'projects');
+async function listSubfolders(directory) {
+  const entries = await listEntries(directory);
+
+  return entries.filter((entry) => entry.isDirectory()).map((entry) => join(directory, entry.name));
+}
+
+// Claude Desktop runs each Cowork session, and the agent that starts them, in its own Claude Code
+// config folder. The `audit.jsonl` beside that folder repeats the transcript, so the walk skips it.
+async function* listCoworkProjectsDirs(coworkSessionsDir) {
+  for (const accountDir of await listSubfolders(coworkSessionsDir)) {
+    for (const orgDir of await listSubfolders(accountDir)) {
+      const sessionDirs = [
+        ...(await listSubfolders(orgDir)),
+        ...(await listSubfolders(join(orgDir, 'agent'))),
+      ];
+
+      for (const sessionDir of sessionDirs) {
+        if (basename(sessionDir).startsWith('local_')) {
+          yield join(sessionDir, '.claude', 'projects');
+        }
+      }
+    }
+  }
+}
+
+async function* listProjectsDirs(claudeConfigDir, coworkSessionsDir) {
+  yield join(claudeConfigDir, 'projects');
+  yield* listCoworkProjectsDirs(coworkSessionsDir);
+}
+
+async function readTranscriptsAndCountPrompts(projectsDirs, promptTally) {
   const typedSkills = new NameCounter(NAME_PATTERN);
   const knownSkillNames = new NameCounter(NAME_PATTERN);
   const typedCommandNames = new NameCounter(NAME_PATTERN);
@@ -852,39 +992,53 @@ async function readTranscripts(claudeConfigDir) {
   const stops = new StopCounter();
   const agentPhrases = new AgentPhraseCounter();
 
-  for (const project of await listEntries(projectsDir)) {
-    for (const transcripts of await listSessionTranscripts(join(projectsDir, project.name))) {
-      const session = await readSession(transcripts);
+  for await (const projectsDir of projectsDirs) {
+    for (const projectDir of await listSubfolders(projectsDir)) {
+      for (const [sessionId, transcripts] of await listSessionTranscripts(projectDir)) {
+        const session = await readSessionAndCountPrompts(sessionId, transcripts, promptTally);
 
-      transcriptTally.add(session);
-      typedSkills.merge(session.typedSkills);
-      knownSkillNames.merge(session.typedSkills);
-      knownSkillNames.merge(session.calledSkillNames);
-      typedCommandNames.merge(session.typedCommandNames);
-      stops.merge(session.stops);
-      agentPhrases.merge(session.agentPhrases);
+        transcriptTally.add(session);
+        typedSkills.merge(session.typedSkills);
+        knownSkillNames.merge(session.typedSkills);
+        knownSkillNames.merge(session.calledSkillNames);
+        typedCommandNames.merge(session.typedCommandNames);
+        stops.merge(session.stops);
+        agentPhrases.merge(session.agentPhrases);
+      }
     }
   }
 
   return { agentPhrases, knownSkillNames, stops, transcriptTally, typedCommandNames, typedSkills };
 }
 
-async function readClaudeCode(claudeConfigDir) {
-  const transcripts = await readTranscripts(claudeConfigDir);
-  const promptHistory = await readClaudePromptHistory(claudeConfigDir, transcripts);
+function selectCommands(slashCommands, { knownSkillNames, typedCommandNames }) {
+  return slashCommands.select(
+    (name) =>
+      (BUILT_IN_COMMANDS.has(name) || typedCommandNames.has(name)) && !knownSkillNames.has(name),
+  );
+}
+
+async function readClaudeCode(claudeConfigDir, coworkSessionsDir) {
+  const { promptTally, slashCommands } = await readClaudePromptHistory(claudeConfigDir);
+  const projectsDirs = listProjectsDirs(claudeConfigDir, coworkSessionsDir);
+  const transcripts = await readTranscriptsAndCountPrompts(projectsDirs, promptTally);
+
+  const commands = selectCommands(slashCommands, {
+    knownSkillNames: transcripts.knownSkillNames,
+    typedCommandNames: transcripts.typedCommandNames,
+  });
 
   return {
     block: {
-      ...promptHistory.promptTally.toBlockFields(),
-      commands: promptHistory.commands.rank(),
-      ...promptHistory.promptTally.toWordFields(),
-      topWords: promptHistory.words.rank(),
+      ...promptTally.toBlockFields(),
+      commands: commands.rank(),
+      ...promptTally.toWordFields(),
       ...transcripts.transcriptTally.toBlockFields(),
       skills: transcripts.typedSkills.rank(),
       stops: transcripts.stops.toStops(),
       agentPhrases: transcripts.agentPhrases.toPhrases(),
     },
-    promptTally: promptHistory.promptTally,
+    promptTally,
   };
 }
 
@@ -995,10 +1149,30 @@ function countCodexItem(item, toolCalls) {
   }
 }
 
+// Codex CLI starts a subagent thread or an internal thread, such as a memory consolidation,
+// inside another session.
+function isRootThread(threadMeta) {
+  return threadMeta?.source?.subagent === undefined && threadMeta?.source?.internal === undefined;
+}
+
+function toCodexTypedPrompt(record) {
+  const message = record?.payload?.message;
+
+  if (record?.type !== 'event_msg' || record.payload?.type !== 'user_message') {
+    return undefined;
+  }
+
+  if (typeof message !== 'string') {
+    return undefined;
+  }
+
+  return toTypedText(message);
+}
+
 // Each thread has its own rollout file. A fork copies the records of its parent first, and a
 // `thread_settings_applied` record with its own thread id ends the copy. An older Codex CLI writes
 // no such record, so a fork without one counts the token counts of the whole file.
-async function readRollout(rollout) {
+async function readRolloutAndCountPrompts(rollout, promptTally) {
   const fileTokens = new ThreadTokens();
   const forkTokens = new ThreadTokens();
   const fileToolCalls = new ToolCallTally();
@@ -1007,6 +1181,7 @@ async function readRollout(rollout) {
   let activity = new SessionActivity();
   let threadMeta;
   let hasForkEnd = false;
+  let countsPrompts = false;
   let model;
 
   for await (const line of readLines(rollout)) {
@@ -1019,6 +1194,11 @@ async function readRollout(rollout) {
     // A fork also holds the `session_meta` of its parent, after its own.
     if (record?.type === 'session_meta' && threadMeta === undefined) {
       threadMeta = payload;
+
+      countsPrompts =
+        isRootThread(threadMeta) &&
+        !PROGRAMMATIC_ORIGINATOR_PATTERN.test(threadMeta?.originator) &&
+        !promptTally.hasHistorySessionId(threadMeta?.id);
     }
 
     const endsFork =
@@ -1033,6 +1213,13 @@ async function readRollout(rollout) {
 
     hasForkEnd ||= endsFork;
     activity.include(time);
+
+    const isOwnRecord = threadMeta?.forked_from_id === undefined || hasForkEnd;
+    const typedPrompt = countsPrompts && isOwnRecord ? toCodexTypedPrompt(record) : undefined;
+
+    if (typedPrompt !== undefined && isUsableTime(time)) {
+      promptTally.add(typedPrompt, time);
+    }
 
     if (record?.type === 'turn_context') {
       model = payload?.model;
@@ -1057,14 +1244,9 @@ async function readRollout(rollout) {
 
   const threadTokens = hasForkEnd ? forkTokens : fileTokens;
 
-  // Codex CLI starts a subagent thread or an internal thread, such as a memory consolidation,
-  // inside another session.
-  const isRootThread =
-    threadMeta?.source?.subagent === undefined && threadMeta?.source?.internal === undefined;
-
   return {
     activeMs: activity.countActiveMs(),
-    isSession: isRootThread && threadTokens.hasResponse,
+    isSession: isRootThread(threadMeta) && threadTokens.hasResponse,
     models: threadTokens.models,
     range,
     tokens: threadTokens.tokens,
@@ -1075,38 +1257,92 @@ async function readRollout(rollout) {
 // The day folder of `sessions/YYYY/MM/DD`.
 const MAX_ROLLOUT_FOLDER_DEPTH = 3;
 
-// Codex CLI writes `sessions/YYYY/MM/DD/rollout-*.jsonl`. The walk holds the entries of one folder
-// for each level, so it never holds a list of the whole history. It goes no deeper than the day
-// folder, so a linked folder that points back up cannot loop.
+function isCompressed(path) {
+  return path.endsWith(ZSTD_EXTENSION);
+}
+
+function toPlainName(path) {
+  return basename(path, ZSTD_EXTENSION);
+}
+
+function isRollout(entry) {
+  const plainEntry = { isFile: () => entry.isFile(), name: toPlainName(entry.name) };
+
+  return isTranscript(plainEntry) && plainEntry.name.startsWith('rollout-');
+}
+
+// Codex CLI writes `sessions/YYYY/MM/DD/rollout-*.jsonl`, and compresses an idle one to
+// `rollout-*.jsonl.zst`. While it changes the form, both files can exist, and Codex reads the plain
+// one. The walk holds the entries of one folder for each level, so it never holds a list of the
+// whole history. It goes no deeper than the day folder, so a linked folder that points back up
+// cannot loop.
 async function* listRollouts(directory, depth = 0) {
-  for (const entry of await listEntries(directory)) {
+  const entries = await listEntries(directory);
+  const names = new Set(entries.map((entry) => entry.name));
+
+  for (const entry of entries) {
     const path = join(directory, entry.name);
+    const hasPlainCopy = isCompressed(entry.name) && names.has(toPlainName(entry.name));
 
     if (entry.isDirectory() && depth < MAX_ROLLOUT_FOLDER_DEPTH) {
       yield* listRollouts(path, depth + 1);
-    } else if (isTranscript(entry) && entry.name.startsWith('rollout-')) {
+    } else if (isRollout(entry) && !hasPlainCopy) {
       yield path;
     }
   }
 }
 
-async function readRollouts(codexHome) {
-  const transcriptTally = new TranscriptTally();
+// The Codex app moves an archived thread to `archived_sessions/`, with no day folders. A thread
+// that shows in both folders counts once, and a plain file wins over a compressed one.
+async function* listRolloutsInBothFolders(codexHome) {
+  // Bound: one path for each archived thread.
+  const archivedRolloutsByName = new Map();
 
-  for await (const rollout of listRollouts(join(codexHome, 'sessions'))) {
-    transcriptTally.add(await readRollout(rollout));
+  for await (const rollout of listRollouts(join(codexHome, 'archived_sessions'))) {
+    archivedRolloutsByName.set(toPlainName(rollout), rollout);
   }
 
-  return transcriptTally;
+  for await (const rollout of listRollouts(join(codexHome, 'sessions'))) {
+    const plainName = toPlainName(rollout);
+    const archivedRollout = archivedRolloutsByName.get(plainName);
+
+    const winsOverArchive =
+      archivedRollout === undefined || (isCompressed(archivedRollout) && !isCompressed(rollout));
+
+    if (winsOverArchive) {
+      archivedRolloutsByName.delete(plainName);
+
+      yield rollout;
+    }
+  }
+
+  yield* archivedRolloutsByName.values();
+}
+
+async function readRolloutsAndCountPrompts(codexHome, promptTally) {
+  const transcriptTally = new TranscriptTally();
+  let skippedRolloutCount = 0;
+
+  for await (const rollout of listRolloutsInBothFolders(codexHome)) {
+    if (!CAN_READ_ZSTD && isCompressed(rollout)) {
+      skippedRolloutCount += 1;
+      continue;
+    }
+
+    transcriptTally.add(await readRolloutAndCountPrompts(rollout, promptTally));
+  }
+
+  return { skippedRolloutCount, transcriptTally };
 }
 
 async function readCodex(codexHome) {
   const promptTally = await readCodexPromptHistory(codexHome);
-  const transcriptTally = await readRollouts(codexHome);
+  const rollouts = await readRolloutsAndCountPrompts(codexHome, promptTally);
 
   return {
-    block: { ...promptTally.toBlockFields(), ...transcriptTally.toBlockFields() },
+    block: { ...promptTally.toBlockFields(), ...rollouts.transcriptTally.toBlockFields() },
     promptTally,
+    skippedRolloutCount: rollouts.skippedRolloutCount,
   };
 }
 
@@ -1116,23 +1352,67 @@ function hasHistory(block) {
   return block.promptHistoryPeriod !== null || block.transcriptPeriod !== null;
 }
 
-async function buildProfile({ claudeConfigDir, codexHome }) {
-  const claudeCode = await readClaudeCode(claudeConfigDir);
+async function readChatExport(exportDir, toUserMessages) {
+  const promptTally = new PromptTally();
+
+  const skippedConversationCount =
+    exportDir === undefined
+      ? 0
+      : await readConversationsAndCountPrompts(exportDir, toUserMessages, promptTally);
+
+  return { block: promptTally.toBlockFields(), promptTally, skippedConversationCount };
+}
+
+function warnOfSkippedConversations(appName, skippedConversationCount) {
+  if (skippedConversationCount > 0) {
+    process.stderr.write(
+      `Skipped ${appName} conversations over ${MAX_CONVERSATION_BYTES / (1024 * 1024)} MiB: ${skippedConversationCount}.\n`,
+    );
+  }
+}
+
+async function buildProfile({
+  chatGptExportDir,
+  claudeChatExportDir,
+  claudeConfigDir,
+  codexHome,
+  coworkSessionsDir,
+}) {
+  const claudeCode = await readClaudeCode(claudeConfigDir, coworkSessionsDir);
   const codex = await readCodex(codexHome);
   const hasClaudeCode = hasHistory(claudeCode.block);
   const hasCodex = hasHistory(codex.block);
 
-  if (!hasClaudeCode && !hasCodex) {
-    throw new NoHistoryError(
-      'Found no Claude Code or Codex CLI history on this machine. The script made no profile.',
+  if (codex.skippedRolloutCount > 0) {
+    process.stderr.write(
+      `Skipped compressed Codex session files: ${codex.skippedRolloutCount}. Node.js 22.15 or newer reads them.\n`,
     );
   }
 
+  if (!hasClaudeCode && !hasCodex) {
+    throw new NoHistoryError(
+      'Found no Claude Code or Codex history on this machine. The script made no profile.',
+    );
+  }
+
+  const claudeChat = await readChatExport(claudeChatExportDir, toClaudeChatUserMessages);
+  const chatGpt = await readChatExport(chatGptExportDir, toChatGptUserMessages);
+
+  warnOfSkippedConversations('claude.ai', claudeChat.skippedConversationCount);
+  warnOfSkippedConversations('ChatGPT', chatGpt.skippedConversationCount);
+
   return {
     schemaVersion: SCHEMA_VERSION,
-    activeDays: PromptTally.countActiveDays([claudeCode.promptTally, codex.promptTally]),
+    activeDays: PromptTally.countActiveDays([
+      claudeCode.promptTally,
+      codex.promptTally,
+      claudeChat.promptTally,
+      chatGpt.promptTally,
+    ]),
     ...(hasClaudeCode && { claudeCode: claudeCode.block }),
     ...(hasCodex && { codex: codex.block }),
+    ...(claudeChat.block.promptHistoryPeriod !== null && { claudeChat: claudeChat.block }),
+    ...(chatGpt.block.promptHistoryPeriod !== null && { chatGpt: chatGpt.block }),
   };
 }
 
@@ -1155,14 +1435,28 @@ async function readOwnerName() {
   }
 }
 
+function getRoamingAppDataDir() {
+  return process.env.APPDATA || join(homedir(), 'AppData', 'Roaming');
+}
+
 // The user config folder, so that a new install of the skill keeps the saved upload tokens.
 function getConfigDir() {
   const configHome =
     process.platform === 'win32'
-      ? process.env.APPDATA || join(homedir(), 'AppData', 'Roaming')
+      ? getRoamingAppDataDir()
       : process.env.XDG_CONFIG_HOME || join(homedir(), '.config');
 
   return join(configHome, 'reyz-wrapped');
+}
+
+// Claude Desktop has no Linux build, so only the macOS and the Windows folders exist.
+function getCoworkSessionsDir() {
+  const appDataDir =
+    process.platform === 'win32'
+      ? getRoamingAppDataDir()
+      : join(homedir(), 'Library', 'Application Support');
+
+  return join(appDataDir, 'Claude', 'local-agent-mode-sessions');
 }
 
 // Gives `{ isMissing }` for no file and `{ isBroken }` for a file that holds no JSON. A caller never
@@ -1475,6 +1769,8 @@ async function uploadProfile(historyDirs, pick) {
 async function runRequestedMode() {
   const { values: options } = parseArgs({
     options: {
+      'chatgpt-export': { type: 'string' },
+      'claude-chat-export': { type: 'string' },
       output: { type: 'string' },
       pick: { type: 'string' },
       sample: { type: 'boolean' },
@@ -1483,8 +1779,11 @@ async function runRequestedMode() {
   });
 
   const historyDirs = {
+    chatGptExportDir: options['chatgpt-export'],
+    claudeChatExportDir: options['claude-chat-export'],
     claudeConfigDir: process.env.CLAUDE_CONFIG_DIR || join(homedir(), '.claude'),
     codexHome: process.env.CODEX_HOME || join(homedir(), '.codex'),
+    coworkSessionsDir: getCoworkSessionsDir(),
   };
 
   if (options.sample) {
@@ -1530,7 +1829,10 @@ if (isEntryPoint()) {
     await runAsEntryPoint();
   } catch (error) {
     const isReported =
-      error instanceof UploadError || error instanceof NoHistoryError || error instanceof PickError;
+      error instanceof UploadError ||
+      error instanceof NoHistoryError ||
+      error instanceof PickError ||
+      error instanceof ChatExportError;
 
     process.stderr.write(
       isReported ? `${error.message}\n` : `Reyz Wrapped failed: ${error.message}\n`,

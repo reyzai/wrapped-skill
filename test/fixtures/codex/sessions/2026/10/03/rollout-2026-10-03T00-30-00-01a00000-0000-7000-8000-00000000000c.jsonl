@@ -1,4 +1,4 @@
-{"timestamp":"2026-10-02T21:30:00.000Z","type":"session_meta","payload":{"id":"01a00000-0000-7000-8000-00000000000c","timestamp":"2026-10-02T21:30:00.000Z","cwd":"/home/dev/api","originator":"codex_exec","cli_version":"0.40.0"}}
+{"timestamp":"2026-10-02T21:30:00.000Z","type":"session_meta","payload":{"id":"01a00000-0000-7000-8000-00000000000c","timestamp":"2026-10-02T21:30:00.000Z","cwd":"/home/dev/api","originator":"codex_cli_rs","cli_version":"0.40.0"}}
 {"timestamp":"2026-10-02T21:30:00.100Z","type":"turn_context","payload":{"cwd":"/home/dev/api","model":"gpt-5.6-sol"}}
 {"timestamp":"2026-10-02T21:30:00.200Z","type":"response_item","payload":{"type":"message","role":"user","content":[{"type":"input_text","text":"add a $tdd test for the cart"}]}}
 {"timestamp":"2026-10-02T21:30:06.000Z","type":"event_msg","payload":{"type":"token_count","info":{"total_token_usage":{"input_tokens":200,"cached_input_tokens":100,"output_tokens":10,"reasoning_output_tokens":0,"total_tokens":210},"last_token_usage":{"input_tokens":200,"cached_input_tokens":100,"output_tokens":10,"reasoning_output_tokens":0,"total_tokens":210},"model_context_window":258400}}}

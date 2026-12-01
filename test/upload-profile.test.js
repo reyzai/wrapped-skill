@@ -196,7 +196,7 @@ test('a machine with no history uploads nothing and exits with an error', async 
 
   await assert.rejects(upload(noHistory, site), (error) => {
     assert.equal(error.code, 1);
-    assert.match(error.stderr, /^Found no Claude Code or Codex CLI history/mu);
+    assert.match(error.stderr, /^Found no Claude Code or Codex history/mu);
 
     return true;
   });

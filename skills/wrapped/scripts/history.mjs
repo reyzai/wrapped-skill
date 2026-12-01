@@ -1,5 +1,7 @@
 import { createHash } from 'node:crypto';
 import { createReadStream } from 'node:fs';
+import { pipeline } from 'node:stream';
+import zlib from 'node:zlib';
 
 // The reader skips a longer line. The longest line in real history was 4 MiB.
 const MAX_LINE_BYTES = 32 * 1024 * 1024;
@@ -16,11 +18,33 @@ const BYTE_ORDER_MARK = '\uFEFF';
 const FIRST_USABLE_TIME = Date.UTC(2000, 0, 1);
 const END_OF_USABLE_TIME = Date.UTC(9999, 0, 1);
 
+export const MS_PER_SECOND = 1000;
+
 // A reader skips a file or a folder that it cannot open, so one bad entry never stops the run.
 export const SKIPPED_READ_ERRORS = new Set(['EACCES', 'EISDIR', 'ENOENT', 'ENOTDIR', 'EPERM']);
 
+// Codex compresses a rollout to one zstd frame. Node.js reads zstd from 22.15 and 23.8 on.
+export const ZSTD_EXTENSION = '.zst';
+export const CAN_READ_ZSTD = typeof zlib.createZstdDecompress === 'function';
+
 export function isUsableTime(time) {
   return Number.isFinite(time) && time >= FIRST_USABLE_TIME && time < END_OF_USABLE_TIME;
+}
+
+// The pipeline destroys both streams on an error, so the reader gets the error of either one.
+function openPlainOrZstdFile(path) {
+  const file = createReadStream(path);
+
+  if (!path.endsWith(ZSTD_EXTENSION)) {
+    return file;
+  }
+
+  return pipeline(file, zlib.createZstdDecompress(), () => {});
+}
+
+// A zstd frame that is cut off or broken gives no more lines.
+function isBrokenFrame(error) {
+  return error.code === 'Z_BUF_ERROR' || String(error.code).startsWith('ZSTD_error_');
 }
 
 export async function* readLines(path) {
@@ -28,7 +52,7 @@ export async function* readLines(path) {
   let pendingBytes = 0;
 
   try {
-    for await (const chunk of createReadStream(path)) {
+    for await (const chunk of openPlainOrZstdFile(path)) {
       let start = 0;
       let end = chunk.indexOf(NEWLINE);
 
@@ -56,7 +80,7 @@ export async function* readLines(path) {
       }
     }
   } catch (error) {
-    if (SKIPPED_READ_ERRORS.has(error.code)) {
+    if (SKIPPED_READ_ERRORS.has(error.code) || isBrokenFrame(error)) {
       return;
     }
 

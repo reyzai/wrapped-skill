@@ -17,6 +17,9 @@ test('the consent text names each history that the script reads', async () => {
     '~/.claude/projects/',
     '~/.codex/history.jsonl',
     '~/.codex/sessions/',
+    '~/.codex/archived_sessions/',
+    '~/Library/Application Support/Claude/local-agent-mode-sessions/',
+    '`conversations.json` of a claude.ai or a ChatGPT data export',
   ]) {
     assert.ok(consent.includes(history), history);
   }
@@ -28,6 +31,14 @@ test('the consent text names the shell commands and the edited files', async () 
 
   assert.match(consent, /ten shell commands it ran most/);
   assert.match(consent, /ten files it edited most/);
+});
+
+test('the skill deletes each unzipped export after the run', async () => {
+  const skill = await readFile(new URL('../skills/wrapped/SKILL.md', import.meta.url), 'utf8');
+
+  assert.match(skill, /--claude-chat-export <claude\.ai folder>/);
+  assert.match(skill, /--chatgpt-export <ChatGPT folder>/);
+  assert.match(skill, /Delete each export folder that you made in step 2/);
 });
 
 test('the skill talks in the language of the request and keeps the quotes as typed', async () => {

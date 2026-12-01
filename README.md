@@ -1,6 +1,6 @@
 # wrapped-skill
 
-The agent skill for Reyz Wrapped. The skill reads your local Claude Code and Codex CLI history and makes a profile.
+The agent skill for Reyz Wrapped. The skill reads your local Claude Code and Codex history, from the CLI or the desktop app, and an optional claude.ai or ChatGPT data export, and makes a profile.
 
 ## Install
 
@@ -10,21 +10,24 @@ npx skills add reyzai/wrapped-skill
 
 ## Build the profile
 
-`skills/wrapped/scripts/build-profile.mjs` reads the Claude Code and Codex CLI history and writes one profile payload. It imports only `node:` modules and runs on Node.js 20 or newer. On an older version, from Node.js 16.6, it prints an error and exits with code 1. No file of the script uses syntax that Node.js 16.6 cannot parse, so the check always runs.
+`skills/wrapped/scripts/build-profile.mjs` reads the Claude Code and Codex history and writes one profile payload. It imports only `node:` modules and runs on Node.js 20 or newer. It reads compressed Codex session files on Node.js 22.15 or newer only. On an older version, from Node.js 16.6, it prints an error and exits with code 1. No file of the script uses syntax that Node.js 16.6 cannot parse, so the check always runs.
 
 ```sh
 node skills/wrapped/scripts/build-profile.mjs
 node skills/wrapped/scripts/build-profile.mjs --output profile.json
 ```
 
-- The script reads `~/.claude`. Set `CLAUDE_CONFIG_DIR` to read another folder, as Claude Code does.
-- The script reads `~/.codex/history.jsonl` and `~/.codex/sessions/`. Set `CODEX_HOME` to read another folder, as Codex CLI does. It reads no other file in that folder.
+- The script reads `~/.claude/history.jsonl` and `~/.claude/projects/`. The CLI and the Code tab of Claude Desktop write there. Set `CLAUDE_CONFIG_DIR` to read another folder, as Claude Code does.
+- The script reads the Cowork transcripts of Claude Desktop in `~/Library/Application Support/Claude/local-agent-mode-sessions/` on macOS, and in `%APPDATA%\Claude\local-agent-mode-sessions\` on Windows. Claude Desktop has no Linux build. Each Cowork session, and the agent that starts them, keeps a Claude Code config folder there. The script reads only the `.claude/projects/` transcripts of each one, with the Claude Code reader. It never reads `audit.jsonl`, which repeats the transcript, or any other file there.
+- The script reads `~/.codex/history.jsonl`, `~/.codex/sessions/` and `~/.codex/archived_sessions/`. The CLI, the IDE extension and the Codex app write there. Set `CODEX_HOME` to read another folder, as Codex does. It reads no other file in that folder.
+- `--claude-chat-export <folder>` and `--chatgpt-export <folder>` add the prompts of a chat data export. Each flag takes the folder of the unzipped export. The script reads only its `conversations.json`, or when that is missing, its numbered parts `conversations-000.json`, `conversations-001.json` and so on. It never reads `export_manifest.json`, `users.json`, the memories or any other file of the export. A folder with no conversations file stops the run with an error. "Chat exports" below gives the rules.
+- On a Node.js older than 22.15, the script skips the compressed Codex session files. It prints their count on stderr, and the rest of the run goes on.
 - The script prints the payload to stdout. `--output <path>` writes it to a file.
-- On a machine with no Claude Code and no Codex CLI history, the script prints an error, exits with code 1 and writes no payload.
-- The script reads each file line by line. It skips a line longer than 32 MiB.
+- On a machine with no Claude Code and no Codex history, the script prints an error, exits with code 1 and writes no payload.
+- The script reads each file line by line, and a compressed file as a stream. It skips a line longer than 32 MiB, and the rest of a broken compressed file.
 - The script skips a file or a folder that it cannot read, and a record with a time outside the years 2000 to 9998. The site refuses a day with a year of more than four digits, and a time zone can move a day into the next year. A linked file or folder counts as its target.
 - Every failure prints one line on stderr and exits with code 1. A line never quotes a saved file, because `uploads.json` holds upload tokens.
-- The script holds one entry for each active day, at most 1000 names for each name list and one count for each word of the common word list. For a Claude Code project, it holds the paths of its transcripts. For a Claude Code session, it holds one entry for each assistant message and each tool call, and one run of activity for each idle gap and each transcript file. For a Codex CLI thread, it holds one run of activity for each idle gap. It walks the Codex CLI session folders one folder at a time, so it never holds the paths of the whole history.
+- The script holds one entry for each active day, at most 1000 names for each name list and one count for each word of the common word list. For a Claude Code project, it holds the paths of its transcripts. For a Claude Code session, it holds one entry for each assistant message and each tool call, and one run of activity for each idle gap and each transcript file. For a Codex thread, it holds one run of activity for each idle gap. It holds one id for each session in each `history.jsonl`, one path for each archived Codex thread, and one count for each distinct slash command name of `history.jsonl`, at most 1000. It walks the Codex session folders one folder at a time, and the Cowork folders one organization at a time, so it never holds the paths of the whole history. It reads a chat export as a stream and holds one conversation at a time, at most 64 MiB of it, as bytes, as text and as parsed JSON.
 - Skill and command names upload as the developer typed them. A name that does not match the schema pattern never uploads.
 - A command of `history.jsonl` counts only when it is a built-in command of Claude Code or a transcript shows it as a typed command. A name with a key prefix or a long hex run never counts. Thus a stray slash before a value, as in `/hunter2`, never uploads.
 - Shell command names and file names follow the rules in "Shell commands and edited files" below.
@@ -32,15 +35,21 @@ node skills/wrapped/scripts/build-profile.mjs --output profile.json
 
 ### What the numbers count
 
-Each agent has its own block in the payload: `claudeCode` and `codex`. The block is the mark of the agent, so each model, skill, command, shell command and file name belongs to the agent of its block.
+Each agent has its own block in the payload: `claudeCode` and `codex`. The block is the mark of the agent, so each model, skill, command, shell command and file name belongs to the agent of its block. Each chat export has its own block too: `claudeChat` for claude.ai and `chatGpt` for ChatGPT.
 
-- A block is in the payload when its agent has at least one record. The schema needs at least one block.
-- The top-level `activeDays` counts the local days with a prompt to any agent. A day with prompts to both agents counts once.
+- An agent block is in the payload when its agent has at least one record. The schema needs at least one agent block. A chat export alone makes no profile.
+- A chat block is in the payload when its flag is set and the export holds at least one user message.
+- Every session counts toward `sessions`, `tokens` and the other transcript numbers. A prompt counts only when a person typed it. A programmatic session, which a program such as an SDK or another agent started, gives no prompts from its transcript. Two markers name it:
+  - Claude Code: an `entrypoint` that starts with `sdk-`, which the Agent SDK and print mode (`claude -p`) write.
+  - Codex: the `originator` of the first `session_meta` record is `codex_exec`, `codex_mcp_server`, `codex_sdk_…`, `codex-app-server-sdk` or `Claude Code`. Each app-server client, such as the Codex app, the IDE extension or the Claude Code plugin, sets its own originator and writes the source `vscode`, so only the originator tells them apart. Every other originator is a person's, such as `codex-tui`, `Codex Desktop`, `codex_vscode`, `codex_work_desktop` or the `codex_cli_rs` of an old CLI.
+- The top-level `activeDays` counts the local days with a prompt to any agent or chat app. A day with prompts to more than one counts once.
 
 #### Claude Code
 
 - Two sources feed the block. Each group of numbers carries the period of its source.
 - `history.jsonl` gives `prompts`, `activeDays`, `promptsByHour`, `promptsByWeekday`, `commands`, `repeatedPrompts`, the `promptsWith…` counts and `topWords`. `promptHistoryPeriod` covers them.
+- The CLI writes each prompt in `history.jsonl`, with its `sessionId`. The Code tab and Cowork of Claude Desktop write none there. So a session that `history.jsonl` does not hold gives its prompts from its transcript, and they feed the same numbers. No prompt counts twice.
+- A transcript prompt is a user record of the main thread with typed text. A meta record, a tool result, a compact summary and an interrupt are none. The script drops the injected tags before the text, such as bash mode output or a task notification. A slash command keeps its arguments, so the prompt rules below judge it as a line of `history.jsonl`.
 - `promptsByHour` and `promptsByWeekday` use the local time zone of the machine. A local day starts at midnight. `promptsByWeekday` holds seven counts, Monday first.
 - The transcripts give `sessions`, `activeHours`, `longestSessionHours`, `tokens`, `skills`, `models`, `shellCommands`, `editedFiles`, `stops` and `agentPhrases`. `transcriptPeriod` covers them.
 - A prompt is a typed line. A slash command with text after it counts as a command and as a prompt. A bare slash command, such as `/clear`, counts as a command only. Bash mode input (`!`) and a bare `exit` or `quit`, in any case, count as neither.
@@ -68,25 +77,39 @@ Each agent has its own block in the payload: `claudeCode` and `codex`. The block
 - Each assistant message counts once for each phrase.
 - Stops and agent phrases come from the main thread only. Subagent records do not count. A copied record counts once.
 
-#### Codex CLI
+#### Codex
 
 The Codex numbers have the Claude Code definitions. Only the records differ.
 
 - `history.jsonl` gives `prompts`, `activeDays`, `promptsByHour` and `promptsByWeekday`. `promptHistoryPeriod` covers them. Each record holds `text` and `ts`, in seconds. The rules for a prompt are the Claude Code rules.
 - The session files, `sessions/YYYY/MM/DD/rollout-*.jsonl`, give `sessions`, `activeHours`, `longestSessionHours`, `tokens`, `models`, `shellCommands` and `editedFiles`. `transcriptPeriod` covers them.
+- Codex compresses a session file that is idle for 7 days to `rollout-*.jsonl.zst`, one zstd frame. While it changes the form, both files can exist. The script then reads the plain file only, as Codex does.
+- The Codex app archives a thread. It moves the session file, with no day folders, to `archived_sessions/`. A thread that shows in both folders counts once, by its plain file name. A plain file wins over a compressed one, in either folder, so a Node.js with no zstd reader still reads it.
+- The CLI writes each prompt in `history.jsonl`, with its `session_id`. The Codex app writes few prompts there. So a thread that `history.jsonl` does not hold gives its prompts from its `user_message` records. A fork gives only the records after the end of its copy, and a subagent thread gives none. The script drops the injected tags before the text, as for Claude Code.
 - A session is a root thread with at least one model response of its own. A subagent thread, such as a spawned agent or a guardian review, has its own file. So has an internal thread, such as a memory consolidation. Its first `session_meta` record names a `subagent` or an `internal` source. Its tokens and models count, but it is no session of its own.
-- Sessions from the terminal, from the IDE extension and from `codex exec` all count. They share the `sessions/` folder.
 - A model response is a `token_count` record whose running total of the thread grew. Codex CLI sometimes writes the same total twice. The model of a response is the `model` of the last `turn_context` record before it.
 - The tokens of a thread are its last running total, `total_token_usage`, minus the total it started from. A new thread starts from zero.
 - A fork starts from the last total of its parent. Codex CLI copies the records of the parent into the fork file first, and a `thread_settings_applied` record with the fork's own thread id ends the copy. The script counts only the token counts after that record. The start is `total_token_usage` minus `last_token_usage` of the fork's first own response. A fork that the developer makes, with `/fork` or by going back in the conversation, gets its own session id, so it is a session of its own. A fork from an older Codex CLI has no such end record, so the script counts its whole file.
 - On a context overflow, Codex CLI writes a context fill: a `token_count` record with the size of the context window as its total, and no input and no output. The running total then starts again from that record. The script skips the fill, keeps the tokens before it, and adds the tokens after it.
 - OpenAI counts the cache reads and the cache writes in `input_tokens`. The script maps `cached_input_tokens` to `cacheReadInput`, `cache_write_input_tokens` to `cacheCreationInput`, and the rest of `input_tokens` to `input`. `output` is `output_tokens`, with the reasoning tokens in it, as Claude Code counts its thinking tokens.
 
+#### Chat exports
+
+A chat block holds the prompt numbers only: `promptHistoryPeriod`, `prompts`, `activeDays`, `promptsByHour` and `promptsByWeekday`. An export gives no tokens, and a conversation is no coding session, so the block has no `sessions` and no `tokens`.
+
+- `conversations.json` holds one array of conversations. A large ChatGPT export splits it into numbered parts of the same shape, such as `conversations-000.json`, as the OpenAI Help Center says. The script reads each part in name order. It never parses a whole file. It scans the top-level array as bytes, tracks each string and its escapes, and parses one conversation at a time.
+- A conversation that holds no valid JSON is skipped.
+- A conversation over 64 MiB is skipped. The script prints the count of skipped conversations on stderr. One conversation of that size holds far more text than a person types.
+- claude.ai: each `chat_messages` item with the `sender` `human` is a user message. Its `text` is the prompt, and `created_at` is its time.
+- ChatGPT: each node of `mapping` whose `message` has the `author.role` `user` and the `content.content_type` `text` or `multimodal_text` is a user message. A typed prompt with an image or a file attached is `multimodal_text`. Its string `parts` are the prompt. Its image and file parts do not count. `create_time`, in seconds, is its time. A message with `metadata.is_visually_hidden_from_conversation` or `metadata.is_user_system_message` holds the custom instructions or other context, so it is no prompt. A message of the content type `user_editable_context` is the custom instructions too.
+- A ChatGPT conversation keeps each edited and each regenerated branch. Each user message of each branch was sent, so each one counts.
+- The rules for a prompt are the Claude Code rules. A message with no text, such as a bare file upload, is no prompt.
+
 ### Schema versions
 
 `schema/profile.schema.json` defines the payload. Its `$id` and the `schemaVersion` field hold the same version.
 
-- Each new field needs a new version in the `$id`, such as `1.1.0`. The quotes and the counts of stops, phrases and words came in `1.3.0`. The top words and the active hours came in `1.4.0`. The count of typed skills only, the shell commands and the edited files came in `1.5.0`. The Turkish letters in a top word, and the phrase counts in six languages, came in `1.6.0`. The prompts on each weekday, `promptsByWeekday`, came in `1.7.0`.
+- Each new field needs a new version in the `$id`, such as `1.1.0`. The quotes and the counts of stops, phrases and words came in `1.3.0`. The top words and the active hours came in `1.4.0`. The count of typed skills only, the shell commands and the edited files came in `1.5.0`. The Turkish letters in a top word, and the phrase counts in six languages, came in `1.6.0`. The prompts on each weekday, `promptsByWeekday`, came in `1.7.0`. The chat blocks, `claudeChat` and `chatGpt`, came in `1.8.0`.
 - A new field in a minor version is optional, so an older payload stays valid.
 - Until launch, our own site is the only reader. So a field that becomes optional, such as `claudeCode` in `1.2.0`, is a minor version. So is a field that changes meaning, such as `skills` in `1.5.0`. After launch, each of them needs a new major version.
 - In the new schema, the `schemaVersion` `const` becomes an `enum` of every accepted version.
@@ -108,16 +131,16 @@ On the same machine, the Codex CLI history held 91 MB of session files and went 
 - Tokens of a prompt whose transcript is gone. `history.jsonl` holds no token counts.
 - The time zone of each prompt. The records hold UTC times only. The script puts each prompt in the current time zone of the machine.
 - Exact time spent. The records hold timestamps, not active time. "Active hours" below gives the estimate.
-- Use on another machine, or in the Claude apps outside Claude Code.
+- Use on another machine, or in the Claude apps outside Claude Code, the Code tab and Cowork of Claude Desktop. A claude.ai data export gives the chat prompts.
 
-#### Codex CLI
+#### Codex
 
 - Commands. Codex CLI keeps typed slash commands in memory only, so `history.jsonl` holds none. The Codex block has no `commands`.
 - Skills. The agent loads a skill when it reads the `SKILL.md` file with a shell command, so the session files mark no skill use. A typed `$skill` mention is prompt text, and no record that marks a typed skill has been seen in real history yet. The Codex block has no `skills`.
 - Cache writes on a ChatGPT sign-in. Codex CLI writes `cache_write_input_tokens`, but the server reports it as 0 for ChatGPT accounts. Older versions of Codex CLI do not write the field at all. The script then reports 0 cache writes.
-- Prompts of `codex exec`. A non-interactive run writes no `history.jsonl` record. Its session still counts.
+- Prompts of `codex exec`, an SDK or another agent. A program wrote them, so they do not count. Their sessions and tokens count.
 - Commands and file changes in another record. The script reads the `item_completed` records of a command and a file change, as Codex CLI 0.163 to 0.169 write them. A version that writes its tool calls in another record gives no shell command and no edited file.
-- Archived sessions. Codex CLI moves an archived session to `archived_sessions/`, and the script does not read that folder.
+- Compressed session files on a Node.js older than 22.15. That Node.js has no zstd reader.
 - Exact tokens of each response. Newer versions of Codex CLI also write a `token_usage_record` for each response. On the first machine we measured, the sum of those records was at most 1.3 % more than the last running total of a thread. The script reads only the running total, because each version of Codex CLI writes it.
 
 ## Pick the quotes
@@ -189,7 +212,7 @@ Each agent block holds `activeHours` and `longestSessionHours`. Both come from t
 4. Round each number to one decimal of an hour, once, from the total in milliseconds.
 
 - A Claude Code session is a session with at least one assistant message. Its records include the records of its subagents, so a subagent at work keeps the session active.
-- A Codex CLI session is a root thread with at least one model response. A fork counts its records from the end of its copy of the parent, as its tokens do.
+- A Codex session is a root thread with at least one model response. A fork counts its records from the end of its copy of the parent, as its tokens do.
 - Sessions that run at the same time each count. So `activeHours` can pass the wall-clock hours.
 - The script caps `activeHours` at 1 000 000 and `longestSessionHours` at 8784, the hours of a leap year. The schema holds the same caps.
 

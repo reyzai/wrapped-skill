@@ -97,6 +97,9 @@ function toTokenCount(timestamp, totalTokens) {
   };
 }
 
+// The typed commands and the prompt history share a session, so each command counts once.
+const HISTORY_SESSION_ID = 'cli-session';
+
 // Claude Code writes a command record in the transcript for each typed custom command.
 async function writeTypedCommands(claudeConfigDir, commands) {
   const records = commands.map((command) => ({
@@ -106,11 +109,13 @@ async function writeTypedCommands(claudeConfigDir, commands) {
     type: 'user',
   }));
 
-  await writeTranscript(claudeConfigDir, 'typed-commands', records);
+  await writeTranscript(claudeConfigDir, HISTORY_SESSION_ID, records);
 }
 
 async function writePromptHistory(claudeConfigDir, displays) {
-  const entries = displays.map((display) => JSON.stringify({ display, timestamp: 1790834400000 }));
+  const entries = displays.map((display) =>
+    JSON.stringify({ display, sessionId: HISTORY_SESSION_ID, timestamp: 1790834400000 }),
+  );
 
   await writeFile(join(claudeConfigDir, 'history.jsonl'), `${entries.join('\n')}\n`);
 }
@@ -177,15 +182,27 @@ test('counts the typed prompts of a Claude Code session that history.jsonl does 
     toTypedRecord('2026-10-02T09:10:00Z', 'tidy the cart', { ...desktopFields, isSidechain: true }),
   ]);
 
-  const { claudeCode } = await buildProfile(claudeConfigDir);
+  const profile = await buildProfile(claudeConfigDir);
+  const { claudeCode } = profile;
 
   assert.equal(claudeCode.prompts, 3);
   assert.equal(claudeCode.activeDays, 2);
-  assert.deepEqual(claudeCode.topWords, [
+  assert.deepEqual(profile.topWords, [
+    { uses: 2, word: 'cart' },
+    { uses: 1, word: 'a' },
     { uses: 1, word: 'add' },
     { uses: 1, word: 'test' },
+    { uses: 1, word: 'the' },
     { uses: 1, word: 'tidy' },
   ]);
+  assert.deepEqual(profile.commands, {
+    distinctNames: 2,
+    top: [
+      { name: 'clear', uses: 1 },
+      { name: 'review', uses: 1 },
+    ],
+    uses: 2,
+  });
 });
 
 test('counts the prompts of a Claude Code session that history.jsonl holds once', async (context) => {
@@ -202,10 +219,11 @@ test('counts the prompts of a Claude Code session that history.jsonl holds once'
     toTypedRecord('2026-10-01T06:00:00Z', 'fix the login bug', { entrypoint: 'cli' }),
   ]);
 
-  const { claudeCode } = await buildProfile(claudeConfigDir);
+  const profile = await buildProfile(claudeConfigDir);
+  const { claudeCode } = profile;
 
   assert.equal(claudeCode.prompts, 1);
-  assert.equal(claudeCode.repeatedPrompts, 0);
+  assert.equal(profile.repeatedPrompts, 0);
 });
 
 test('counts the session and the tokens of a programmatic Claude Code session, and no prompt', async (context) => {
@@ -272,10 +290,11 @@ test('counts a slash command with text after it as a prompt too', async (context
 
   await writePromptHistory(claudeConfigDir, ['/review src/cart.ts', '/clear', '/clear   ']);
 
-  const { claudeCode } = await buildProfile(claudeConfigDir);
+  const profile = await buildProfile(claudeConfigDir);
+  const { claudeCode } = profile;
 
   assert.equal(claudeCode.prompts, 1);
-  assert.deepEqual(claudeCode.commands.top, [
+  assert.deepEqual(profile.commands.top, [
     { name: 'clear', uses: 2 },
     { name: 'review', uses: 1 },
   ]);
@@ -286,13 +305,14 @@ test('counts no bare exit or quit as a prompt', async (context) => {
 
   await writePromptHistory(claudeConfigDir, ['exit', 'EXIT', '  quit\t', 'Quit', 'exit the loop']);
 
-  const { claudeCode } = await buildProfile(claudeConfigDir);
+  const profile = await buildProfile(claudeConfigDir);
+  const { claudeCode } = profile;
 
   assert.equal(claudeCode.prompts, 1);
-  assert.equal(claudeCode.repeatedPrompts, 0);
+  assert.equal(profile.repeatedPrompts, 0);
 });
 
-test('counts repeated prompts and prompts that say please, thanks or a swear word', async (context) => {
+test('counts repeated prompts, and no prompt with please, thanks or a swear word that no agent marked', async (context) => {
   const claudeConfigDir = await createTempDir(context);
 
   await writePromptHistory(claudeConfigDir, [
@@ -310,27 +330,48 @@ test('counts repeated prompts and prompts that say please, thanks or a swear wor
     '!git status',
   ]);
 
-  const { claudeCode } = await buildProfile(claudeConfigDir);
+  const profile = await buildProfile(claudeConfigDir);
 
-  assert.equal(claudeCode.repeatedPrompts, 1);
-  assert.equal(claudeCode.promptsWithPlease, 1);
-  assert.equal(claudeCode.promptsWithThanks, 2);
-  assert.equal(claudeCode.promptsWithSwearWord, 2);
+  assert.equal(profile.repeatedPrompts, 1);
+  assert.equal(profile.promptsWithPlease, 0);
+  assert.equal(profile.promptsWithThanks, 0);
+  assert.equal(profile.promptsWithSwearWord, 0);
+});
+
+test('counts a prompt in another case, spacing, end punctuation, letter run or ASCII form as a repeat', async (context) => {
+  const claudeConfigDir = await createTempDir(context);
+
+  await writePromptHistory(claudeConfigDir, ['ok', 'Ok', 'OK.', ' ok ', 'okkkk', 'çok', 'cok']);
+
+  const profile = await buildProfile(claudeConfigDir);
+
+  assert.equal(profile.repeatedPrompts, 5);
+});
+
+test('counts two prompts of different punctuation only as two prompts', async (context) => {
+  const claudeConfigDir = await createTempDir(context);
+
+  await writePromptHistory(claudeConfigDir, ['?', '!!!', '...']);
+
+  const profile = await buildProfile(claudeConfigDir);
+
+  assert.equal(profile.repeatedPrompts, 0);
 });
 
 test('ranks the words the developer typed most often, with a tie in word order', async () => {
-  const { claudeCode } = await buildProfile(`${FIXTURES}words`);
+  const profile = await buildProfile(`${FIXTURES}words`);
 
-  assert.deepEqual(claudeCode.topWords, [
+  assert.deepEqual(profile.topWords, [
+    { uses: 7, word: 'the' },
     { uses: 3, word: 'button' },
     { uses: 3, word: 'fix' },
     { uses: 3, word: 'tests' },
     { uses: 2, word: 'failing' },
     { uses: 2, word: 'page' },
-    { uses: 1, word: 'please' },
-    { uses: 1, word: 'rename' },
-    { uses: 1, word: 'still' },
-    { uses: 1, word: 'store' },
+    { uses: 2, word: 'this' },
+    { uses: 1, word: 'and' },
+    { uses: 1, word: 'are' },
+    { uses: 1, word: 'on' },
   ]);
 });
 
@@ -342,44 +383,66 @@ test('ranks at most ten words', async (context) => {
     'eleven',
   ]);
 
-  const { claudeCode } = await buildProfile(claudeConfigDir);
+  const profile = await buildProfile(claudeConfigDir);
 
-  assert.equal(claudeCode.topWords.length, 10);
-  assert.deepEqual(claudeCode.topWords[0], { uses: 2, word: 'eleven' });
-  assert.equal(claudeCode.topWords.at(-1).word, 'three');
+  assert.equal(profile.topWords.length, 10);
+  assert.deepEqual(profile.topWords[0], { uses: 2, word: 'eleven' });
+  assert.equal(profile.topWords.at(-1).word, 'three');
 });
 
-test('counts no stop word and no word outside the common word list', async (context) => {
+test('ranks a name that is no common word first when it is typed most often', async (context) => {
   const claudeConfigDir = await createTempDir(context);
 
-  await writePromptHistory(claudeConfigDir, ['ask Zorblax about the button', 'the the the']);
+  await writePromptHistory(claudeConfigDir, ['ask Zorblax now', 'zorblax again']);
 
-  const { claudeCode } = await buildProfile(claudeConfigDir);
+  const profile = await buildProfile(claudeConfigDir);
 
-  assert.deepEqual(claudeCode.topWords, [
+  assert.deepEqual(profile.topWords, [
+    { uses: 2, word: 'zorblax' },
+    { uses: 1, word: 'again' },
     { uses: 1, word: 'ask' },
-    { uses: 1, word: 'button' },
+    { uses: 1, word: 'now' },
   ]);
 });
 
-test('counts no common word that the quote scrub drops', async (context) => {
+test('counts no password word', async (context) => {
   const claudeConfigDir = await createTempDir(context);
 
-  await writePromptHistory(claudeConfigDir, ['store the secret token', 'pass the pin']);
+  await writePromptHistory(claudeConfigDir, ['store secret token', 'pass pin']);
 
-  const { claudeCode } = await buildProfile(claudeConfigDir);
+  const profile = await buildProfile(claudeConfigDir);
 
-  assert.deepEqual(claudeCode.topWords, [{ uses: 1, word: 'store' }]);
+  assert.deepEqual(profile.topWords, [{ uses: 1, word: 'store' }]);
 });
 
-test('counts no word over the length cap', async (context) => {
+test('ranks a long Turkish word first when it is typed most often', async (context) => {
   const claudeConfigDir = await createTempDir(context);
 
-  await writePromptHistory(claudeConfigDir, ['responsibilities and representations']);
+  await writePromptHistory(claudeConfigDir, [
+    'değiştirilebileceğini kontrol et',
+    'değiştirilebileceğini göster',
+  ]);
 
-  const { claudeCode } = await buildProfile(claudeConfigDir);
+  const profile = await buildProfile(claudeConfigDir);
 
-  assert.deepEqual(claudeCode.topWords, [{ uses: 1, word: 'representations' }]);
+  assert.deepEqual(profile.topWords[0], { uses: 2, word: 'değiştirilebileceğini' });
+});
+
+test('counts a word of any length, and no hex run that can be a key', async (context) => {
+  const claudeConfigDir = await createTempDir(context);
+
+  await writePromptHistory(claudeConfigDir, [
+    'responsibilities representations',
+    'internationalizations deadbeefcafebabe',
+  ]);
+
+  const profile = await buildProfile(claudeConfigDir);
+
+  assert.deepEqual(profile.topWords, [
+    { uses: 1, word: 'internationalizations' },
+    { uses: 1, word: 'representations' },
+    { uses: 1, word: 'responsibilities' },
+  ]);
 });
 
 test('counts a word in any case and with punctuation around it', async (context) => {
@@ -387,19 +450,19 @@ test('counts a word in any case and with punctuation around it', async (context)
 
   await writePromptHistory(claudeConfigDir, ['Page, PAGE! (page) "page"...']);
 
-  const { claudeCode } = await buildProfile(claudeConfigDir);
+  const profile = await buildProfile(claudeConfigDir);
 
-  assert.deepEqual(claudeCode.topWords, [{ uses: 4, word: 'page' }]);
+  assert.deepEqual(profile.topWords, [{ uses: 4, word: 'page' }]);
 });
 
 test('counts no word with a slash, a backslash or an @ after it', async (context) => {
   const claudeConfigDir = await createTempDir(context);
 
-  await writePromptHistory(claudeConfigDir, ['open test/ and bill@ and page\\']);
+  await writePromptHistory(claudeConfigDir, ['open test/ bill@ page\\']);
 
-  const { claudeCode } = await buildProfile(claudeConfigDir);
+  const profile = await buildProfile(claudeConfigDir);
 
-  assert.deepEqual(claudeCode.topWords, [{ uses: 1, word: 'open' }]);
+  assert.deepEqual(profile.topWords, [{ uses: 1, word: 'open' }]);
 });
 
 test('counts no word of a paste marker, a slash command name or bash mode input', async (context) => {
@@ -412,9 +475,9 @@ test('counts no word of a paste marker, a slash command name or bash mode input'
     '!git status',
   ]);
 
-  const { claudeCode } = await buildProfile(claudeConfigDir);
+  const profile = await buildProfile(claudeConfigDir);
 
-  assert.deepEqual(claudeCode.topWords, [{ uses: 2, word: 'page' }]);
+  assert.deepEqual(profile.topWords, [{ uses: 2, word: 'page' }]);
 });
 
 test('adds the gaps under 15 minutes between the records of each Claude Code session', async (context) => {
@@ -552,17 +615,20 @@ test('adds the final token usage of each assistant message once per session', as
   });
 });
 
-test('lists only the skills that the developer typed in the main thread', async () => {
-  const { claudeCode } = await buildProfile(`${FIXTURES}history`);
+test('ranks the typed skills and the Skill tool calls of the main thread and the subagents', async () => {
+  const profile = await buildProfile(`${FIXTURES}history`);
 
-  assert.deepEqual(claudeCode.skills, {
-    distinctNames: 1,
-    top: [{ name: 'tdd', uses: 1 }],
-    uses: 1,
+  assert.deepEqual(profile.skills, {
+    distinctNames: 2,
+    top: [
+      { name: 'tdd', uses: 4 },
+      { name: 'code-review', uses: 1 },
+    ],
+    uses: 5,
   });
 });
 
-test('counts each run of a typed skill and no skill that the agent started', async (context) => {
+test('counts each run of a typed skill once, beside the skill that the agent started', async (context) => {
   const claudeConfigDir = await createTempDir(context);
 
   const typeSkill = (name, time) => [
@@ -609,12 +675,15 @@ test('counts each run of a typed skill and no skill that the agent started', asy
     ...typeSkill('wrapped', '10:10'),
   ]);
 
-  const { claudeCode } = await buildProfile(claudeConfigDir);
+  const profile = await buildProfile(claudeConfigDir);
 
-  assert.deepEqual(claudeCode.skills, {
-    distinctNames: 1,
-    top: [{ name: 'wrapped', uses: 2 }],
-    uses: 2,
+  assert.deepEqual(profile.skills, {
+    distinctNames: 2,
+    top: [
+      { name: 'wrapped', uses: 2 },
+      { name: 'conventional-commit', uses: 1 },
+    ],
+    uses: 3,
   });
 });
 
@@ -660,11 +729,12 @@ test('ranks the edited files of the Claude Code tool calls, and no shell command
 
   await writeTranscript(claudeConfigDir, 'tools', [first, second, first]);
 
-  const { claudeCode } = await buildProfile(claudeConfigDir);
+  const profile = await buildProfile(claudeConfigDir);
+  const { claudeCode } = profile;
 
   assert.equal('shellCommands' in claudeCode, false);
   assert.equal('typedShellCommands' in claudeCode, false);
-  assert.deepEqual(claudeCode.editedFiles, {
+  assert.deepEqual(profile.editedFiles, {
     distinctNames: 1,
     top: [{ name: 'cart.ts', uses: 2 }],
     uses: 2,
@@ -682,9 +752,10 @@ test('ranks the shell commands that the developer typed in bash mode, without th
     'run pnpm test and fix the cart',
   ]);
 
-  const { claudeCode } = await buildProfile(claudeConfigDir);
+  const profile = await buildProfile(claudeConfigDir);
+  const { claudeCode } = profile;
 
-  assert.deepEqual(claudeCode.typedShellCommands, {
+  assert.deepEqual(profile.typedShellCommands, {
     distinctNames: 1,
     top: [{ name: 'pnpm test', uses: 2 }],
     uses: 2,
@@ -715,9 +786,9 @@ test('counts the bash mode input of a transcript once, and only for a session th
     ),
   ]);
 
-  const { claudeCode } = await buildProfile(claudeConfigDir);
+  const profile = await buildProfile(claudeConfigDir);
 
-  assert.deepEqual(claudeCode.typedShellCommands, {
+  assert.deepEqual(profile.typedShellCommands, {
     distinctNames: 2,
     top: [
       { name: 'git push', uses: 1 },
@@ -728,9 +799,9 @@ test('counts the bash mode input of a transcript once, and only for a session th
 });
 
 test('counts a tool call that a forked subagent copies once', async () => {
-  const { claudeCode } = await buildProfile(`${FIXTURES}history`);
+  const profile = await buildProfile(`${FIXTURES}history`);
 
-  assert.deepEqual(claudeCode.editedFiles, {
+  assert.deepEqual(profile.editedFiles, {
     distinctNames: 1,
     top: [{ name: 'cart.test.ts', uses: 1 }],
     uses: 1,
@@ -738,9 +809,9 @@ test('counts a tool call that a forked subagent copies once', async () => {
 });
 
 test('lists the commands the developer typed, without the skills', async () => {
-  const { claudeCode } = await buildProfile(`${FIXTURES}history`);
+  const profile = await buildProfile(`${FIXTURES}history`);
 
-  assert.deepEqual(claudeCode.commands, {
+  assert.deepEqual(profile.commands, {
     distinctNames: 2,
     top: [
       { name: 'clear', uses: 2 },
@@ -751,9 +822,9 @@ test('lists the commands the developer typed, without the skills', async () => {
 });
 
 test('ranks the Claude Code models by their assistant messages, once each', async () => {
-  const { claudeCode } = await buildProfile(`${FIXTURES}history`);
+  const profile = await buildProfile(`${FIXTURES}history`);
 
-  assert.deepEqual(claudeCode.models, {
+  assert.deepEqual(profile.models, {
     distinctNames: 2,
     top: [
       { name: 'claude-opus-4-5', uses: 4 },
@@ -783,9 +854,9 @@ test('ranks at most ten names, with a tie in name order', async (context) => {
     [...names, 'compact', 'compact', 'agents', 'review'].map((name) => `/${name}`),
   );
 
-  const { claudeCode } = await buildProfile(claudeConfigDir);
+  const profile = await buildProfile(claudeConfigDir);
 
-  assert.deepEqual(claudeCode.commands, {
+  assert.deepEqual(profile.commands, {
     distinctNames: 11,
     top: [
       { name: 'compact', uses: 3 },
@@ -803,25 +874,26 @@ test('ranks at most ten names, with a tie in name order', async (context) => {
   });
 });
 
-test('keeps at most 1000 distinct names and ignores the next ones', async (context) => {
+test('ranks a name that comes after 1000 other names', async (context) => {
   const claudeConfigDir = await createTempDir(context);
   const displays = Array.from({ length: 1001 }, (_, index) => `/command-${index}`);
 
   await writeTypedCommands(claudeConfigDir, displays);
-  await writePromptHistory(claudeConfigDir, displays);
+  await writePromptHistory(claudeConfigDir, [...displays, '/command-1000', '/command-1000']);
 
-  const { claudeCode } = await buildProfile(claudeConfigDir);
+  const profile = await buildProfile(claudeConfigDir);
 
-  assert.equal(claudeCode.commands.distinctNames, 1000);
-  assert.equal(claudeCode.commands.uses, 1000);
+  assert.equal(profile.commands.distinctNames, 1001);
+  assert.deepEqual(profile.commands.top[0], { name: 'command-1000', uses: 3 });
 });
 
 test('skips a malformed line and counts the lines around it', async () => {
-  const { claudeCode } = await buildProfile(`${FIXTURES}malformed`);
+  const profile = await buildProfile(`${FIXTURES}malformed`);
+  const { claudeCode } = profile;
 
   assert.equal(claudeCode.sessions, 1);
   assert.equal(claudeCode.prompts, 2);
-  assert.equal(claudeCode.skills.uses, 0);
+  assert.equal(profile.skills.uses, 0);
   assert.deepEqual(claudeCode.tokens, {
     cacheCreationInput: 33,
     cacheReadInput: 44,
@@ -918,7 +990,8 @@ test('answers profiles that the schema accepts', async () => {
 test('gives a profile with no Claude Code block on a machine with only Codex CLI history', async () => {
   const profile = await buildProfile(MISSING, `${FIXTURES}codex`);
 
-  assert.deepEqual(Object.keys(profile).toSorted(), ['activeDays', 'codex', 'schemaVersion']);
+  assert.equal(Object.hasOwn(profile, 'claudeCode'), false);
+  assert.ok(Object.hasOwn(profile, 'codex'));
   assert.equal(profile.activeDays, 3);
 });
 
@@ -984,11 +1057,12 @@ test('counts a Codex CLI fork from the total it took from its parent', async (co
     own,
   ]);
 
-  const { codex } = await buildProfile(MISSING, codexHome);
+  const profile = await buildProfile(MISSING, codexHome);
+  const { codex } = profile;
 
   assert.equal(codex.sessions, 1);
   assert.equal(codex.tokens.input, 100);
-  assert.deepEqual(codex.models.top, [{ name: 'gpt-6-astra', uses: 1 }]);
+  assert.deepEqual(profile.models.top, [{ name: 'gpt-6-astra', uses: 1 }]);
 });
 
 test('skips the context fill of a Codex CLI thread and keeps its earlier tokens', async (context) => {
@@ -1011,10 +1085,11 @@ test('skips the context fill of a Codex CLI thread and keeps its earlier tokens'
     afterFill,
   ]);
 
-  const { codex } = await buildProfile(MISSING, codexHome);
+  const profile = await buildProfile(MISSING, codexHome);
+  const { codex } = profile;
 
   assert.equal(codex.tokens.input, 350);
-  assert.equal(codex.models.uses, 2);
+  assert.equal(profile.models.uses, 2);
 });
 
 test('groups each model name of no known vendor as other', async (context) => {
@@ -1038,9 +1113,9 @@ test('groups each model name of no known vendor as other', async (context) => {
     toTokenCount('2026-10-01T09:05:00Z', 300),
   ]);
 
-  const { codex } = await buildProfile(MISSING, codexHome);
+  const profile = await buildProfile(MISSING, codexHome);
 
-  assert.deepEqual(codex.models, {
+  assert.deepEqual(profile.models, {
     distinctNames: 2,
     top: [
       { name: 'other', uses: 2 },
@@ -1141,11 +1216,12 @@ test('ranks the edited files of the Codex CLI items, and no shell command that t
     }),
   ]);
 
-  const { codex } = await buildProfile(MISSING, codexHome);
+  const profile = await buildProfile(MISSING, codexHome);
+  const { codex } = profile;
 
   assert.equal('shellCommands' in codex, false);
   assert.equal('typedShellCommands' in codex, false);
-  assert.deepEqual(codex.editedFiles, {
+  assert.deepEqual(profile.editedFiles, {
     distinctNames: 2,
     top: [
       { name: 'cart.ts', uses: 1 },
@@ -1171,9 +1247,9 @@ test('counts the Codex CLI items of a fork from the end of its copy', async (con
     toCodexItem('2026-10-01T09:06:00Z', edit('/home/dev/shop/src/total.ts')),
   ]);
 
-  const { codex } = await buildProfile(MISSING, codexHome);
+  const profile = await buildProfile(MISSING, codexHome);
 
-  assert.deepEqual(codex.editedFiles.top, [{ name: 'total.ts', uses: 1 }]);
+  assert.deepEqual(profile.editedFiles.top, [{ name: 'total.ts', uses: 1 }]);
 });
 
 test('ranks the shell commands that the developer typed in Codex with the bang prefix, once each', async (context) => {
@@ -1205,9 +1281,10 @@ test('ranks the shell commands that the developer typed in Codex with the bang p
     toCodexItem('2026-10-03T10:01:00Z', run('unified_exec_startup', 'pnpm build')),
   ]);
 
-  const { codex } = await buildProfile(MISSING, codexHome);
+  const profile = await buildProfile(MISSING, codexHome);
+  const { codex } = profile;
 
-  assert.deepEqual(codex.typedShellCommands, {
+  assert.deepEqual(profile.typedShellCommands, {
     distinctNames: 2,
     top: [
       { name: 'git push', uses: 1 },
@@ -1219,9 +1296,9 @@ test('ranks the shell commands that the developer typed in Codex with the bang p
 });
 
 test('ranks the Codex CLI models by their responses', async () => {
-  const { codex } = await buildProfile(MISSING, `${FIXTURES}codex`);
+  const profile = await buildProfile(MISSING, `${FIXTURES}codex`);
 
-  assert.deepEqual(codex.models, {
+  assert.deepEqual(profile.models, {
     distinctNames: 3,
     top: [
       { name: 'gpt-5.6-sol', uses: 4 },
@@ -1232,25 +1309,26 @@ test('ranks the Codex CLI models by their responses', async () => {
   });
 });
 
-test('sends no command or skill ranking for Codex CLI, whose history holds none', async () => {
-  const { codex } = await buildProfile(MISSING, `${FIXTURES}codex`);
-
-  assert.equal(Object.hasOwn(codex, 'commands'), false);
-  assert.equal(Object.hasOwn(codex, 'skills'), false);
-});
-
-test('sends no word counts, top words, stops, agent phrases or quotes for Codex CLI', async () => {
-  const { codex } = await buildProfile(MISSING, `${FIXTURES}codex`);
-  const fields = [
-    'repeatedPrompts',
+test('keeps the counts of the person out of each agent block', async () => {
+  const { claudeCode, codex } = await buildProfile(`${FIXTURES}history`, `${FIXTURES}codex`);
+  const personFields = [
+    'commands',
+    'editedFiles',
+    'mcpServers',
+    'mcpTools',
+    'models',
     'promptsWithPlease',
-    'topWords',
-    'stops',
-    'agentPhrases',
+    'promptsWithSwearWord',
+    'promptsWithThanks',
     'quotes',
+    'repeatedPrompts',
+    'skills',
+    'topWords',
+    'typedShellCommands',
   ];
 
-  for (const field of fields) {
+  for (const field of personFields) {
+    assert.equal(Object.hasOwn(claudeCode, field), false, field);
     assert.equal(Object.hasOwn(codex, field), false, field);
   }
 });
@@ -1261,6 +1339,314 @@ test('gives one profile with both agents and counts a shared active day once', a
   assert.equal(profile.claudeCode.activeDays, 4);
   assert.equal(profile.codex.activeDays, 3);
   assert.equal(profile.activeDays, 5);
+});
+
+async function writeCodexHistory(codexHome, texts) {
+  const entries = texts.map((text, index) => ({
+    session_id: 'terminal',
+    text,
+    ts: 1791018000 + index * 60,
+  }));
+
+  await writeHistoryFile(join(codexHome, 'history.jsonl'), toJsonLines(entries));
+}
+
+test('counts the prompts, the words and the typed shell commands of every agent together', async (context) => {
+  const claudeConfigDir = await createTempDir(context);
+  const codexHome = await createTempDir(context);
+
+  await writePromptHistory(claudeConfigDir, ['fix the tests please', '!pnpm test']);
+  await writeCodexHistory(codexHome, [
+    'Fix the tests please!',
+    'thanks, this shit works',
+    '!pnpm test',
+  ]);
+
+  const profile = await buildProfile(claudeConfigDir, codexHome);
+
+  assert.equal(profile.repeatedPrompts, 1);
+  assert.deepEqual(
+    profile.topWords.find((entry) => entry.word === 'tests'),
+    { uses: 2, word: 'tests' },
+  );
+  assert.deepEqual(profile.typedShellCommands, {
+    distinctNames: 1,
+    top: [{ name: 'pnpm test', uses: 2 }],
+    uses: 2,
+  });
+});
+
+test('ranks the models of every agent together', async () => {
+  const profile = await buildProfile(`${FIXTURES}history`, `${FIXTURES}codex`);
+
+  assert.deepEqual(profile.models, {
+    distinctNames: 5,
+    top: [
+      { name: 'claude-opus-4-5', uses: 4 },
+      { name: 'gpt-5.6-sol', uses: 4 },
+      { name: 'gpt-6-astra', uses: 2 },
+      { name: 'claude-sonnet-4-5', uses: 1 },
+      { name: 'gpt-5.6-luna', uses: 1 },
+    ],
+    uses: 12,
+  });
+});
+
+function toCodexEvent(timestamp, payload) {
+  return { payload, timestamp, type: 'event_msg' };
+}
+
+function toCodexToolOutput(timestamp, type, output) {
+  return { payload: { call_id: 'call', output, type }, timestamp, type: 'response_item' };
+}
+
+test('counts the Codex interrupts and denied approvals of the root threads, by local day', async (context) => {
+  const codexHome = await createTempDir(context);
+  const interrupt = (timestamp) =>
+    toCodexEvent(timestamp, { reason: 'interrupted', type: 'turn_aborted' });
+
+  await writeRollout(codexHome, 'root', [
+    toSessionMeta('root', 'codex-tui'),
+    interrupt('2026-10-01T09:00:00Z'),
+    interrupt('2026-10-02T09:00:00Z'),
+    toCodexEvent('2026-10-02T09:01:00Z', { reason: 'replaced', type: 'turn_aborted' }),
+    toCodexToolOutput(
+      '2026-10-02T09:02:00Z',
+      'function_call_output',
+      'exec command rejected by user',
+    ),
+    toCodexToolOutput('2026-10-02T09:03:00Z', 'custom_tool_call_output', [
+      { text: 'patch rejected by user', type: 'input_text' },
+    ]),
+    toCodexToolOutput('2026-10-02T09:04:00Z', 'function_call_output', 'rejected by user'),
+    toCodexToolOutput(
+      '2026-10-02T09:05:00Z',
+      'function_call_output',
+      'the log says: exec command rejected by user',
+    ),
+  ]);
+
+  await writeRollout(codexHome, 'subagent', [
+    {
+      payload: { id: 'subagent', source: { subagent: 'review' } },
+      timestamp: '2026-10-02T09:00:00Z',
+      type: 'session_meta',
+    },
+    interrupt('2026-10-02T09:06:00Z'),
+  ]);
+
+  await writeRollout(codexHome, 'fork', [
+    {
+      payload: { forked_from_id: 'root', id: 'fork', source: 'cli' },
+      timestamp: '2026-10-02T09:00:00Z',
+      type: 'session_meta',
+    },
+    interrupt('2026-10-02T09:00:00Z'),
+    toCodexEvent('2026-10-02T09:07:00Z', { thread_id: 'fork', type: 'thread_settings_applied' }),
+  ]);
+
+  const { codex } = await buildProfile(MISSING, codexHome);
+
+  assert.deepEqual(codex.stops, {
+    interrupts: 2,
+    rejections: 2,
+    worstDay: { day: '2026-10-02', stops: 3 },
+  });
+});
+
+test('counts the Codex agent messages of the root threads that hold each agent phrase', async (context) => {
+  const codexHome = await createTempDir(context);
+  const say = (timestamp, message) => toCodexEvent(timestamp, { message, type: 'agent_message' });
+
+  await writeRollout(codexHome, 'root', [
+    toSessionMeta('root', 'codex-tui'),
+    say('2026-10-01T09:00:00Z', "You're absolutely right, the test is wrong."),
+    say('2026-10-01T09:01:00Z', 'Sorry for the confusion.'),
+    say('2026-10-01T09:02:00Z', 'The tests pass.'),
+  ]);
+
+  await writeRollout(codexHome, 'subagent', [
+    {
+      payload: { id: 'subagent', source: { subagent: 'review' } },
+      timestamp: '2026-10-01T09:00:00Z',
+      type: 'session_meta',
+    },
+    say('2026-10-01T09:03:00Z', 'Sorry for the confusion.'),
+  ]);
+
+  const { codex } = await buildProfile(MISSING, codexHome);
+
+  assert.deepEqual(codex.agentPhrases, { absolutelyRight: 1, apologies: 1 });
+});
+
+test('counts no skill, stop or agent phrase of a programmatic Codex thread', async (context) => {
+  const codexHome = await createTempDir(context);
+
+  await writeRollout(codexHome, 'exec', [
+    toSessionMeta('exec', 'codex_exec'),
+    toCodexSkillMention('2026-10-01T09:00:00Z', 'wrapped'),
+    toCodexEvent('2026-10-01T09:01:00Z', { reason: 'interrupted', type: 'turn_aborted' }),
+    toCodexToolOutput(
+      '2026-10-01T09:02:00Z',
+      'function_call_output',
+      'exec command rejected by user',
+    ),
+    toCodexEvent('2026-10-01T09:03:00Z', {
+      message: 'Sorry for the confusion.',
+      type: 'agent_message',
+    }),
+  ]);
+
+  const profile = await buildProfile(MISSING, codexHome);
+
+  assert.equal(profile.skills.uses, 0);
+  assert.deepEqual(profile.codex.stops, { interrupts: 0, rejections: 0, worstDay: null });
+  assert.deepEqual(profile.codex.agentPhrases, { absolutelyRight: 0, apologies: 0 });
+});
+
+function toCodexSkillMention(timestamp, name) {
+  const text = `<skill>\n<name>${name}</name>\n<path>/home/dev/.agents/skills/${name}/SKILL.md</path>\n</skill>`;
+
+  return {
+    payload: { content: [{ text, type: 'input_text' }], role: 'user', type: 'message' },
+    timestamp,
+    type: 'response_item',
+  };
+}
+
+test('ranks each skill run of every agent, typed or started by an agent, once', async (context) => {
+  const claudeConfigDir = await createTempDir(context);
+  const codexHome = await createTempDir(context);
+  const startTdd = toToolCalls('msg-1', [['toolu_1', 'Skill', { skill: 'tdd' }]]);
+
+  await writeTranscript(claudeConfigDir, 'skills', [
+    toTypedRecord('2026-10-01T09:00:00Z', '<command-name>/wrapped</command-name>'),
+    toTypedRecord('2026-10-01T09:00:01Z', 'Base directory for this skill: /s/wrapped', {
+      isMeta: true,
+    }),
+    startTdd,
+  ]);
+
+  await writeTranscript(claudeConfigDir, join('skills', 'subagents', 'agent-1'), [
+    { ...startTdd, isSidechain: true },
+    { ...toToolCalls('msg-2', [['toolu_2', 'Skill', { skill: 'tdd' }]]), isSidechain: true },
+  ]);
+
+  await writeCodexHistory(codexHome, ['$wrapped make my story']);
+  await writeRollout(codexHome, 'terminal', [
+    toSessionMeta('terminal', 'codex-tui'),
+    toCodexSkillMention('2026-10-03T09:00:00Z', 'wrapped'),
+  ]);
+
+  await writeRollout(codexHome, 'subagent', [
+    {
+      payload: { id: 'subagent', source: { subagent: 'review' } },
+      timestamp: '2026-10-03T09:00:00Z',
+      type: 'session_meta',
+    },
+    toCodexSkillMention('2026-10-03T09:01:00Z', 'wrapped'),
+  ]);
+
+  const profile = await buildProfile(claudeConfigDir, codexHome);
+
+  assert.deepEqual(profile.skills, {
+    distinctNames: 2,
+    top: [
+      { name: 'tdd', uses: 2 },
+      { name: 'wrapped', uses: 2 },
+    ],
+    uses: 4,
+  });
+});
+
+function toCodexMcpItem(id, tool) {
+  return toCodexItem('2026-10-01T09:00:00Z', {
+    id,
+    server: 'linear',
+    status: 'completed',
+    tool,
+    type: 'McpToolCall',
+  });
+}
+
+function toCodexMcpCallEnd(callId, tool) {
+  return toCodexEvent('2026-10-01T09:01:00Z', {
+    call_id: callId,
+    invocation: { server: 'linear', tool },
+    type: 'mcp_tool_call_end',
+  });
+}
+
+test('ranks the MCP tools and servers of every agent, each call once', async (context) => {
+  const claudeConfigDir = await createTempDir(context);
+  const codexHome = await createTempDir(context);
+  const keyServer = ['ghp', '_', 'a1B2'.repeat(9)].join('');
+
+  const calls = toToolCalls('msg-1', [
+    ['toolu_1', 'mcp__linear__save_issue', {}],
+    ['toolu_2', 'mcp__plugin_figma_figma__get_screenshot', {}],
+    ['toolu_3', `mcp__${keyServer}__list_issues`, {}],
+    ['toolu_4', 'Read', { file_path: '/home/dev/shop/README.md' }],
+  ]);
+
+  await writeTranscript(claudeConfigDir, 'mcp', [calls, calls]);
+  await writeRollout(codexHome, 'thread', [
+    toSessionMeta('thread', 'codex-tui'),
+    toCodexMcpItem('call-1', 'save_issue'),
+    toCodexMcpCallEnd('call-1', 'save_issue'),
+    toCodexMcpCallEnd('call-2', 'list_issues'),
+  ]);
+
+  const profile = await buildProfile(claudeConfigDir, codexHome);
+
+  assert.deepEqual(profile.mcpTools, {
+    distinctNames: 3,
+    top: [
+      { name: 'linear__save_issue', uses: 2 },
+      { name: 'linear__list_issues', uses: 1 },
+      { name: 'plugin_figma_figma__get_screenshot', uses: 1 },
+    ],
+    uses: 4,
+  });
+  assert.deepEqual(profile.mcpServers, {
+    distinctNames: 2,
+    top: [
+      { name: 'linear', uses: 3 },
+      { name: 'plugin_figma_figma', uses: 1 },
+    ],
+    uses: 4,
+  });
+});
+
+test('counts no MCP server or tool whose name is a host, an address or no plain name', async (context) => {
+  const codexHome = await createTempDir(context);
+
+  const calls = [
+    ['mcp.acme.internal', 'save_issue'],
+    ['git.acme.lan:8080', 'save_issue'],
+    ['localhost:3000', 'save_issue'],
+    ['fe80::1', 'save_issue'],
+    ['ops@acme', 'save_issue'],
+    ['acme/tools', 'save_issue'],
+    ['acme tools', 'save_issue'],
+    ['linear', 'build.acme.local'],
+    ['linear', 'server:9000'],
+  ].map(([server, tool], index) =>
+    toCodexItem('2026-10-01T09:00:00Z', {
+      id: `call-${index}`,
+      server,
+      status: 'completed',
+      tool,
+      type: 'McpToolCall',
+    }),
+  );
+
+  await writeRollout(codexHome, 'thread', [toSessionMeta('thread', 'codex-tui'), ...calls]);
+
+  const profile = await buildProfile(MISSING, codexHome);
+
+  assert.deepEqual(profile.mcpServers.top, [{ name: 'linear', uses: 2 }]);
+  assert.deepEqual(profile.mcpTools.top, []);
 });
 
 const SKIP_WITHOUT_ZSTD = {
@@ -1497,9 +1883,9 @@ test('counts a command only when it is built in or a transcript shows it', async
     '/Users',
   ]);
 
-  const { claudeCode } = await buildProfile(claudeConfigDir);
+  const profile = await buildProfile(claudeConfigDir);
 
-  assert.deepEqual(claudeCode.commands.top, [
+  assert.deepEqual(profile.commands.top, [
     { name: 'clear', uses: 1 },
     { name: 'tdd', uses: 1 },
   ]);
@@ -1628,7 +2014,7 @@ test('reads the first record of a file that starts with a byte order mark', asyn
   assert.equal(claudeCode.prompts, 1);
 });
 
-test('counts common Turkish words in any case, and never a name, a password word or a stop word', async (context) => {
+test('counts Turkish words and names in any case, and never a password word', async (context) => {
   const claudeConfigDir = await createTempDir(context);
 
   await writePromptHistory(claudeConfigDir, [
@@ -1636,154 +2022,129 @@ test('counts common Turkish words in any case, and never a name, a password word
     'testleri yine düzelt',
     'DOSYAYI GÜNCELLE',
     'ÇALIŞTIR şunu',
-    'Ahmet ile İzmir için şifre değiştir',
-    'I IN IS',
+    'Ahmet İzmir şifre değiştir',
   ]);
 
-  const { claudeCode } = await buildProfile(claudeConfigDir);
+  const profile = await buildProfile(claudeConfigDir);
 
-  assert.deepEqual(claudeCode.topWords, [
+  assert.deepEqual(profile.topWords, [
     { uses: 2, word: 'düzelt' },
     { uses: 2, word: 'testleri' },
+    { uses: 1, word: 'ahmet' },
     { uses: 1, word: 'çalıştır' },
     { uses: 1, word: 'değiştir' },
-    { uses: 1, word: 'dosyayı' },
+    { uses: 1, word: 'dosyayi' },
     { uses: 1, word: 'güncelle' },
+    { uses: 1, word: 'izmir' },
+    { uses: 1, word: 'şunu' },
+    { uses: 1, word: 'yine' },
   ]);
 });
 
-test('counts no word of the Turkish list alone in a prompt with no Turkish letter or stop word', async (context) => {
+test('counts no skill, MCP call, edited file or model of a programmatic Claude Code session', async (context) => {
+  const claudeConfigDir = await createTempDir(context);
+
+  const calls = toToolCalls('msg-1', [
+    ['toolu_1', 'Skill', { skill: 'tdd' }],
+    ['toolu_2', 'mcp__linear__save_issue', {}],
+    ['toolu_3', 'Edit', { file_path: '/home/dev/shop/src/cart.ts' }],
+  ]);
+
+  await writeTranscript(claudeConfigDir, 'sdk-session', [{ ...calls, entrypoint: 'sdk-ts' }]);
+
+  const profile = await buildProfile(claudeConfigDir);
+
+  assert.equal(profile.claudeCode.tokens.output, 1);
+  assert.equal(profile.skills.uses, 0);
+  assert.equal(profile.mcpTools.uses, 0);
+  assert.equal(profile.editedFiles.uses, 0);
+  assert.equal(profile.models.uses, 0);
+});
+
+test('counts no MCP call, edited file or model of a programmatic Codex thread', async (context) => {
+  const codexHome = await createTempDir(context);
+  const edit = {
+    changes: { '/home/dev/shop/src/cart.ts': { type: 'update' } },
+    type: 'FileChange',
+  };
+
+  await writeRollout(codexHome, 'exec', [
+    toSessionMeta('exec', 'codex_exec'),
+    { payload: { model: 'gpt-5.6-sol' }, timestamp: '2026-10-01T09:00:00Z', type: 'turn_context' },
+    toCodexMcpItem('call-1', 'save_issue'),
+    toCodexItem('2026-10-01T09:02:00Z', edit),
+    toTokenCount('2026-10-01T09:03:00Z', 100),
+  ]);
+
+  const profile = await buildProfile(MISSING, codexHome);
+
+  assert.equal(profile.codex.tokens.input, 100);
+  assert.equal(profile.mcpTools.uses, 0);
+  assert.equal(profile.editedFiles.uses, 0);
+  assert.equal(profile.models.uses, 0);
+});
+
+test('counts an MCP call once when an older Codex fork copies it with no end of its copy', async (context) => {
+  const codexHome = await createTempDir(context);
+  const forkMeta = { forked_from_id: 'parent', id: 'fork', originator: 'codex-tui', source: 'cli' };
+
+  await writeRollout(codexHome, 'parent', [
+    toSessionMeta('parent', 'codex-tui'),
+    toCodexMcpItem('call-1', 'save_issue'),
+  ]);
+
+  await writeRollout(codexHome, 'fork', [
+    { payload: forkMeta, timestamp: '2026-10-01T09:05:00Z', type: 'session_meta' },
+    toSessionMeta('parent', 'codex-tui'),
+    toCodexMcpItem('call-1', 'save_issue'),
+  ]);
+
+  const profile = await buildProfile(MISSING, codexHome);
+
+  assert.equal(profile.mcpTools.uses, 1);
+});
+
+test('counts a typed skill once when a forked subagent copies it as a main thread record', async (context) => {
+  const claudeConfigDir = await createTempDir(context);
+
+  const typedSkill = [
+    toTypedRecord('2026-10-01T09:00:00Z', '<command-name>/wrapped</command-name>', {
+      uuid: 'command-1',
+    }),
+    toTypedRecord('2026-10-01T09:00:01Z', 'Base directory for this skill: /s/wrapped', {
+      isMeta: true,
+      uuid: 'skill-text-1',
+    }),
+  ];
+
+  await writeTranscript(claudeConfigDir, 'session', typedSkill);
+  await writeTranscript(claudeConfigDir, join('session', 'subagents', 'agent-fork'), typedSkill);
+
+  const profile = await buildProfile(claudeConfigDir);
+
+  assert.equal(profile.skills.uses, 1);
+});
+
+// More distinct words than the counter keeps. Each word holds four letters, such as `abcd`.
+function listDistinctWords(count) {
+  const letters = 'abcdefghijklmnopqrstuvwxyz';
+
+  return Array.from({ length: count }, (_, index) =>
+    [0, 1, 2, 3]
+      .map((place) => letters[Math.floor(index / letters.length ** place) % letters.length])
+      .join(''),
+  );
+}
+
+test('ranks a word typed often after the word counter is full', async (context) => {
   const claudeConfigDir = await createTempDir(context);
 
   await writePromptHistory(claudeConfigDir, [
-    'start the dev server',
-    'PUSH THE REPO ONLINE',
-    'a nice web bin on her cart',
-    'FIX THE DEV SERVER IN CI',
-    'ADD A TIP TO THE DEV KIT',
+    listDistinctWords(100_100).join(' '),
+    'zorblax zorblax',
   ]);
 
-  const { claudeCode } = await buildProfile(claudeConfigDir);
+  const profile = await buildProfile(claudeConfigDir);
 
-  assert.deepEqual(claudeCode.topWords, [
-    { uses: 2, word: 'server' },
-    { uses: 1, word: 'add' },
-    { uses: 1, word: 'fix' },
-    { uses: 1, word: 'kit' },
-    { uses: 1, word: 'push' },
-    { uses: 1, word: 'start' },
-    { uses: 1, word: 'tip' },
-  ]);
-});
-
-test('counts a word of the Turkish list alone in each prompt with a Turkish letter or stop word', async (context) => {
-  const claudeConfigDir = await createTempDir(context);
-
-  await writePromptHistory(claudeConfigDir, [
-    'start the dev server',
-    'bu dev sunucu',
-    'DEV SUNUCUYU AÇ',
-    'düzelt',
-  ]);
-
-  const { claudeCode } = await buildProfile(claudeConfigDir);
-
-  assert.deepEqual(claudeCode.topWords, [
-    { uses: 2, word: 'dev' },
-    { uses: 1, word: 'aç' },
-    { uses: 1, word: 'düzelt' },
-    { uses: 1, word: 'server' },
-    { uses: 1, word: 'start' },
-    { uses: 1, word: 'sunucu' },
-    { uses: 1, word: 'sunucuyu' },
-  ]);
-});
-
-test('counts a word of the Turkish list alone in a capital prompt with a dotless I word', async (context) => {
-  const claudeConfigDir = await createTempDir(context);
-
-  await writePromptHistory(claudeConfigDir, ['KAPI', 'DEV ORTAMI KAPALI', 'ARTIK DEV REPO']);
-
-  const { claudeCode } = await buildProfile(claudeConfigDir);
-
-  assert.deepEqual(claudeCode.topWords, [
-    { uses: 2, word: 'dev' },
-    { uses: 1, word: 'artık' },
-    { uses: 1, word: 'kapalı' },
-    { uses: 1, word: 'kapı' },
-    { uses: 1, word: 'ortamı' },
-    { uses: 1, word: 'repo' },
-  ]);
-});
-
-test('counts a word of the Turkish list alone in a capital prompt with a dotless I marker word', async (context) => {
-  const claudeConfigDir = await createTempDir(context);
-
-  await writePromptHistory(claudeConfigDir, ['NASIL DEV REPO']);
-
-  const { claudeCode } = await buildProfile(claudeConfigDir);
-
-  assert.deepEqual(claudeCode.topWords, [
-    { uses: 1, word: 'dev' },
-    { uses: 1, word: 'repo' },
-  ]);
-});
-
-test('counts a word of the Turkish list alone in a prompt with a decomposed Turkish letter', async (context) => {
-  const claudeConfigDir = await createTempDir(context);
-
-  await writePromptHistory(claudeConfigDir, ['du\u0308zelt dev']);
-
-  const { claudeCode } = await buildProfile(claudeConfigDir);
-
-  assert.deepEqual(claudeCode.topWords, [
-    { uses: 1, word: 'dev' },
-    { uses: 1, word: 'düzelt' },
-  ]);
-});
-
-test('counts a word of the Turkish list alone only in a prompt with a Turkish marker word', async (context) => {
-  const claudeConfigDir = await createTempDir(context);
-
-  await writePromptHistory(claudeConfigDir, [
-    'az login then start the dev server',
-    'set ne flag on the dev repo',
-    'ama session: dev repo',
-    'o3 vs o dev repo',
-    'dev repo tam',
-    'replace var in the dev build',
-    'ask ben to review the dev repo',
-    'kim said the dev repo is broken',
-    'push eden branch to dev repo',
-    'the dev repo is ila ready',
-    'set mu to 0.5 in the dev config',
-    'set de locale for the dev repo',
-    'en dash in the dev repo',
-    'da team dev repo',
-    'ya dev repo',
-    'dev ve repo',
-    'bu dev repo',
-  ]);
-
-  const { claudeCode } = await buildProfile(claudeConfigDir);
-  const turkishOnlyWords = claudeCode.topWords.filter(({ word }) => ['dev', 'repo'].includes(word));
-
-  assert.deepEqual(turkishOnlyWords, [
-    { uses: 2, word: 'dev' },
-    { uses: 2, word: 'repo' },
-  ]);
-});
-
-test('counts a word of the Turkish list alone in a prompt with a capital dotted İ', async (context) => {
-  const claudeConfigDir = await createTempDir(context);
-
-  await writePromptHistory(claudeConfigDir, ['DEV REPO İNDİR']);
-
-  const { claudeCode } = await buildProfile(claudeConfigDir);
-
-  assert.deepEqual(claudeCode.topWords, [
-    { uses: 1, word: 'dev' },
-    { uses: 1, word: 'indir' },
-    { uses: 1, word: 'repo' },
-  ]);
+  assert.deepEqual(profile.topWords[0], { uses: 2, word: 'zorblax' });
 });

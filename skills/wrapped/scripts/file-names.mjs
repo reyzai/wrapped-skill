@@ -45,6 +45,17 @@ const KEY_STORE_OR_HOST_NAME_PATTERN = new RegExp(
   'u',
 );
 
+// A name of a secret file, or a name that holds a token value, an IP address or a host.
+export function isSecretName(name) {
+  const lowerCaseName = name.toLowerCase();
+
+  return (
+    SECRET_FILE_NAME_PATTERN.test(lowerCaseName) ||
+    KEY_STORE_OR_HOST_NAME_PATTERN.test(lowerCaseName) ||
+    TOKEN_VALUE_PATTERN.test(lowerCaseName)
+  );
+}
+
 // `win32.basename` cuts at a slash and at a backslash, so a path from Windows loses its folder too.
 export function toFileName(path) {
   if (typeof path !== 'string') {
@@ -52,11 +63,6 @@ export function toFileName(path) {
   }
 
   const name = win32.basename(path);
-  const lowerCaseName = name.toLowerCase();
-  const isSecret =
-    SECRET_FILE_NAME_PATTERN.test(lowerCaseName) ||
-    KEY_STORE_OR_HOST_NAME_PATTERN.test(lowerCaseName) ||
-    TOKEN_VALUE_PATTERN.test(lowerCaseName);
 
-  return FILE_NAME_PATTERN.test(name) && !isSecret ? name : undefined;
+  return FILE_NAME_PATTERN.test(name) && !isSecretName(name) ? name : undefined;
 }

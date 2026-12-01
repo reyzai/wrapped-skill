@@ -6,8 +6,9 @@ import { basename, dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { parseArgs, promisify } from 'node:util';
 
+import { BoundedCounter } from './bounded-counter.mjs';
 import { CHAT_APPS, ChatExport, ChatExportError } from './chat-exports.mjs';
-import { FILE_NAME_PATTERN, toFileName } from './file-names.mjs';
+import { FILE_NAME_PATTERN, isSecretName, toFileName } from './file-names.mjs';
 import {
   BASH_MODE_PREFIX,
   CAN_READ_ZSTD,
@@ -20,18 +21,18 @@ import {
   readLines,
   ZSTD_EXTENSION,
 } from './history.mjs';
-import { hasAbsolutelyRight, hasApology, hasPlease, hasSwearWord, hasThanks } from './phrases.mjs';
-import { describeSample, PickError, pickQuotes, readQuoteSample } from './quotes.mjs';
+import { hasAbsolutelyRight, hasApology } from './phrases.mjs';
+import { describeSample, PickError, pickQuotes, QuotePool } from './quotes.mjs';
 import { isControlCharacter, toSlashCommandName } from './scrub-quote.mjs';
 import {
   HELPER_COMMANDS,
   listShellCommandNames,
   SHELL_COMMAND_PATTERN,
 } from './shell-commands.mjs';
-import { readWordSets, WordCounter } from './top-words.mjs';
+import { describeWordSample, readWordMarks, WORD_MARKS, WordCounter } from './top-words.mjs';
 
 // The `$id` of `schema/profile.schema.json` holds the same version.
-export const SCHEMA_VERSION = '1.9.0';
+export const SCHEMA_VERSION = '1.10.0';
 
 // The schema holds the same cap.
 export const MAX_OWNER_NAME_LENGTH = 100;
@@ -69,9 +70,9 @@ const CHARACTERS_PER_TOKEN = 4;
 export const MODEL_VENDOR_PATTERN = /^(?:claude-|gpt-|chatgpt-|codex-|o[0-9])/u;
 export const OTHER_MODELS = 'other';
 
-// A counter ignores a new name past this bound. Real history held fewer than 30 skill, command or
-// model names, but a long history can edit more than 1000 files.
-const MAX_DISTINCT_NAMES = 1000;
+// Past this bound, a new name evicts a name with the fewest uses. A name holds at most 100
+// characters, so a full counter holds about 20 MB. A long history can edit more than 1000 files.
+export const MAX_DISTINCT_NAMES = 100_000;
 
 const HOURS_PER_DAY = 24;
 const DAYS_PER_WEEK = 7;
@@ -87,8 +88,14 @@ export const MAX_ACTIVE_HOURS = 1_000_000;
 export const MAX_SESSION_HOURS = 8784;
 const TRANSCRIPT_EXTENSION = '.jsonl';
 
-// The set keeps one hash for each distinct prompt. It ignores a new prompt past this bound.
+// The counter keeps one hash for each distinct prompt. Past this bound, a new prompt evicts a prompt
+// with the fewest uses.
 const MAX_DISTINCT_PROMPTS = 100_000;
+
+// The Codex reader keeps the ids of the MCP tool calls over every rollout in a set. A set keeps the order
+// of insertion, so past this bound a new id drops the first one. A fork copy of a dropped call counts
+// again.
+const MAX_MCP_TOOL_CALL_IDS = 100_000;
 
 // Claude Code writes the slash command that the developer typed in this tag, and its arguments in
 // the next one.
@@ -192,7 +199,8 @@ const ZERO_TOKENS = Object.freeze({
 // counts.
 class NameCounter {
   #namePattern;
-  #usesByName = new Map();
+  #usesByName = new BoundedCounter(MAX_DISTINCT_NAMES);
+  #uses = 0;
 
   constructor(namePattern) {
     this.#namePattern = namePattern;
@@ -205,7 +213,7 @@ class NameCounter {
   }
 
   merge(counter) {
-    for (const [name, uses] of counter.#usesByName) {
+    for (const [name, uses] of counter.#usesByName.entries()) {
       this.#add(name, uses);
     }
   }
@@ -217,7 +225,7 @@ class NameCounter {
   select(isKept) {
     const selected = new NameCounter(this.#namePattern);
 
-    for (const [name, uses] of this.#usesByName) {
+    for (const [name, uses] of this.#usesByName.entries()) {
       if (isKept(name)) {
         selected.#add(name, uses);
       }
@@ -226,8 +234,9 @@ class NameCounter {
     return selected;
   }
 
+  // An evicted name leaves `distinctNames`, but its uses stay in `uses`.
   rank() {
-    const ranked = [...this.#usesByName]
+    const ranked = [...this.#usesByName.entries()]
       .map(([name, uses]) => ({ name, uses }))
       .toSorted(
         (left, right) => right.uses - left.uses || left.name.localeCompare(right.name, 'en'),
@@ -236,18 +245,13 @@ class NameCounter {
     return {
       distinctNames: ranked.length,
       top: ranked.slice(0, MAX_TOP_NAMES),
-      uses: ranked.reduce((total, entry) => total + entry.uses, 0),
+      uses: this.#uses,
     };
   }
 
   #add(name, uses) {
-    const isFull = this.#usesByName.size >= MAX_DISTINCT_NAMES;
-
-    if (isFull && !this.#usesByName.has(name)) {
-      return;
-    }
-
-    this.#usesByName.set(name, (this.#usesByName.get(name) ?? 0) + uses);
+    this.#usesByName.add(name, uses);
+    this.#uses += uses;
   }
 }
 
@@ -299,41 +303,21 @@ class PromptTally {
   #promptsByWeekday = Array.from({ length: DAYS_PER_WEEK }, () => 0);
   #prompts = 0;
   #range = new TimeRange();
-  #promptHashes = new Set();
-  #repeatedPrompts = 0;
-  #promptsWithPlease = 0;
-  #promptsWithThanks = 0;
-  #promptsWithSwearWord = 0;
-  #typedShellCommands = new NameCounter(SHELL_COMMAND_PATTERN);
 
   add(text, time) {
     this.#range.include(time);
-
-    if (text.startsWith(BASH_MODE_PREFIX)) {
-      this.#countTypedShellCommands(text.slice(BASH_MODE_PREFIX.length));
-    }
 
     if (!isPrompt(text)) {
       return;
     }
 
     const typedAt = new Date(time);
-    const promptHash = hashPrompt(text);
-
-    if (this.#promptHashes.has(promptHash)) {
-      this.#repeatedPrompts += 1;
-    } else if (this.#promptHashes.size < MAX_DISTINCT_PROMPTS) {
-      this.#promptHashes.add(promptHash);
-    }
 
     this.#prompts += 1;
     this.#promptsByHour[typedAt.getHours()] += 1;
     // `getDay` starts at Sunday. The payload starts at Monday.
     this.#promptsByWeekday[(typedAt.getDay() + DAYS_PER_WEEK - 1) % DAYS_PER_WEEK] += 1;
     this.#days.add(typedAt.toDateString());
-    this.#promptsWithPlease += Number(hasPlease(text));
-    this.#promptsWithThanks += Number(hasThanks(text));
-    this.#promptsWithSwearWord += Number(hasSwearWord(text));
   }
 
   // A transcript or an export can give no typed text, or a time with no valid day.
@@ -365,21 +349,57 @@ class PromptTally {
     };
   }
 
-  // Only the Claude Code block carries these counts so far.
-  toWordFields() {
-    return {
-      repeatedPrompts: this.#repeatedPrompts,
-      promptsWithPlease: this.#promptsWithPlease,
-      promptsWithThanks: this.#promptsWithThanks,
-      promptsWithSwearWord: this.#promptsWithSwearWord,
-    };
+  static countActiveDays(tallies) {
+    return new Set(tallies.flatMap((tally) => [...tally.#days])).size;
+  }
+}
+
+// Counts what the person typed in the prompts of every agent: the repeats, the words and the shell
+// commands after a `!`. A prompt typed in Claude Code and again in Codex counts as a repeat.
+class PromptTextTally {
+  #usesByPromptHash = new BoundedCounter(MAX_DISTINCT_PROMPTS);
+  #repeatedPrompts = 0;
+  #typedShellCommands = new NameCounter(SHELL_COMMAND_PATTERN);
+  #words;
+
+  constructor(markedWordsByNumber) {
+    this.#words = new WordCounter(markedWordsByNumber);
   }
 
-  // Only the agent blocks carry them. A block holds the field only when a name counts.
-  toTypedShellCommandFields() {
-    const ranking = this.#typedShellCommands.rank();
+  count(text) {
+    if (text.startsWith(BASH_MODE_PREFIX)) {
+      this.#countTypedShellCommands(text.slice(BASH_MODE_PREFIX.length));
+    }
 
-    return ranking.uses > 0 ? { typedShellCommands: ranking } : {};
+    if (!isPrompt(text)) {
+      return;
+    }
+
+    const promptHash = hashPrompt(text);
+
+    this.#repeatedPrompts += Number(this.#usesByPromptHash.has(promptHash));
+    this.#usesByPromptHash.add(promptHash);
+
+    this.#words.count(text);
+  }
+
+  toWordSample() {
+    return this.#words.toSample();
+  }
+
+  // The profile holds the typed shell commands only when a name counts.
+  toProfileFields() {
+    const typedShellCommands = this.#typedShellCommands.rank();
+    const { skippedNumbers, ...wordFields } = this.#words.toProfileFields();
+
+    return {
+      fields: {
+        ...wordFields,
+        repeatedPrompts: this.#repeatedPrompts,
+        ...(typedShellCommands.uses > 0 && { typedShellCommands }),
+      },
+      skippedWordNumbers: skippedNumbers,
+    };
   }
 
   // A helper that reads or edits a file, such as `cat`, never counts.
@@ -390,30 +410,19 @@ class PromptTally {
       }
     }
   }
-
-  static countActiveDays(tallies) {
-    return new Set(tallies.flatMap((tally) => [...tally.#days])).size;
-  }
 }
 
-class PromptAndWordTally extends PromptTally {
-  #words;
+class AgentPromptTally extends PromptTally {
+  #person;
 
-  constructor(wordSets) {
+  constructor(person) {
     super();
-    this.#words = new WordCounter(wordSets);
+    this.#person = person;
   }
 
   add(text, time) {
     super.add(text, time);
-
-    if (isPrompt(text)) {
-      this.#words.count(text);
-    }
-  }
-
-  toWordFields() {
-    return { ...super.toWordFields(), topWords: this.#words.rank() };
+    this.#person.addPromptText(text);
   }
 }
 
@@ -425,9 +434,8 @@ function toUploadedModelName(model) {
   return MODEL_VENDOR_PATTERN.test(model) ? model : OTHER_MODELS;
 }
 
-async function readClaudePromptHistory(claudeConfigDir) {
-  const slashCommands = new NameCounter(NAME_PATTERN);
-  const promptTally = new PromptAndWordTally(await readWordSets());
+async function readClaudePromptHistory(claudeConfigDir, person) {
+  const promptTally = new AgentPromptTally(person);
 
   for await (const line of readLines(join(claudeConfigDir, 'history.jsonl'))) {
     const entry = parseRecord(line);
@@ -438,24 +446,31 @@ async function readClaudePromptHistory(claudeConfigDir) {
       continue;
     }
 
-    slashCommands.count(toSlashCommandName(entry.display));
+    person.addSlashCommand(entry.display);
     promptTally.add(entry.display, entry.timestamp);
+    person.addQuote({
+      hasAttachment: Object.keys(entry.pastedContents ?? {}).length > 0,
+      prompt: entry.display,
+      time: entry.timestamp,
+    });
   }
 
-  return { promptTally, slashCommands };
+  return promptTally;
 }
 
-// Codex CLI keeps no slash command in its history, and it writes `ts` in seconds.
-async function readCodexPromptHistory(codexHome) {
-  const promptTally = new PromptTally();
+// Codex CLI keeps no slash command and no paste in its history, and it writes `ts` in seconds.
+async function readCodexPromptHistory(codexHome, person) {
+  const promptTally = new AgentPromptTally(person);
 
   for await (const line of readLines(join(codexHome, 'history.jsonl'))) {
     const entry = parseRecord(line);
+    const time = entry?.ts * MS_PER_SECOND;
 
     promptTally.addHistorySessionId(entry?.session_id);
 
-    if (typeof entry?.text === 'string' && isUsableTime(entry.ts * MS_PER_SECOND)) {
-      promptTally.add(entry.text, entry.ts * MS_PER_SECOND);
+    if (typeof entry?.text === 'string' && isUsableTime(time)) {
+      promptTally.add(entry.text, time);
+      person.addQuote({ hasAttachment: false, prompt: entry.text, time });
     }
   }
 
@@ -547,38 +562,69 @@ class SessionActivity {
   }
 }
 
+// A plain MCP name holds no dot, colon, slash or `@`, so a host, a port or an address never uploads.
+const MCP_NAME_PATTERN = /^[A-Za-z0-9][A-Za-z0-9_-]*$/u;
+
+// An MCP tool name uploads as `<server>__<tool>`, the form of a Claude Code tool name.
 class ToolCallTally {
   #editedFiles = new NameCounter(FILE_NAME_PATTERN);
+  #mcpTools = new NameCounter(NAME_PATTERN);
+  #mcpServers = new NameCounter(NAME_PATTERN);
 
   countEditedFile(path) {
     this.#editedFiles.count(toFileName(path));
   }
 
-  merge(tally) {
-    this.#editedFiles.merge(tally.#editedFiles);
+  // A person names each server, so a server name that looks like a key or a host drops.
+  countMcpToolCall(server, tool) {
+    if (!ToolCallTally.#isPlainMcpName(server)) {
+      return;
+    }
+
+    this.#mcpServers.count(server);
+
+    if (ToolCallTally.#isPlainMcpName(tool)) {
+      this.#mcpTools.count(`${server}__${tool}`);
+    }
   }
 
-  toBlockFields() {
-    return { editedFiles: this.#editedFiles.rank() };
+  merge(tally) {
+    this.#editedFiles.merge(tally.#editedFiles);
+    this.#mcpTools.merge(tally.#mcpTools);
+    this.#mcpServers.merge(tally.#mcpServers);
+  }
+
+  toProfileFields() {
+    return {
+      editedFiles: this.#editedFiles.rank(),
+      mcpTools: this.#mcpTools.rank(),
+      mcpServers: this.#mcpServers.rank(),
+    };
+  }
+
+  static #isPlainMcpName(name) {
+    return typeof name === 'string' && MCP_NAME_PATTERN.test(name) && !isSecretName(name);
   }
 }
 
 // Each agent adds up its transcripts by the same rules. A transcript is one Claude Code session or
-// one Codex CLI thread.
+// one Codex CLI thread. Its models and tool calls go to the person.
 class TranscriptTally {
-  #models = new NameCounter(NAME_PATTERN);
-  #toolCalls = new ToolCallTally();
+  #person;
   #range = new TimeRange();
   #sessions = 0;
   #tokens = ZERO_TOKENS;
   #activeMs = 0;
   #longestSessionMs = 0;
 
+  constructor(person) {
+    this.#person = person;
+  }
+
   add(transcript) {
     this.#sessions += Number(transcript.isSession);
     this.#tokens = addTokens(this.#tokens, transcript.tokens);
-    this.#models.merge(transcript.models);
-    this.#toolCalls.merge(transcript.toolCalls);
+    this.#person.addTranscript(transcript);
     this.#range.merge(transcript.range);
 
     if (transcript.isSession) {
@@ -594,8 +640,6 @@ class TranscriptTally {
       activeHours: this.#toHours(this.#activeMs, MAX_ACTIVE_HOURS),
       longestSessionHours: this.#toHours(this.#longestSessionMs, MAX_SESSION_HOURS),
       tokens: this.#tokens,
-      models: this.#models.rank(),
-      ...this.#toolCalls.toBlockFields(),
     };
   }
 
@@ -658,11 +702,15 @@ class StopCounter {
       this.#countedUuids.add(record.uuid);
     }
 
+    this.add({ interrupts, rejections }, time);
+  }
+
+  add({ interrupts, rejections }, time) {
     this.#interrupts += interrupts;
     this.#rejections += rejections;
 
-    if (isUsableTime(time)) {
-      this.#addDay(toLocalDay(time), rejections + interrupts);
+    if (interrupts + rejections > 0 && isUsableTime(time)) {
+      this.#addDay(toLocalDay(time), interrupts + rejections);
     }
   }
 
@@ -728,6 +776,12 @@ class AgentPhraseCounter {
     }
   }
 
+  // Codex writes each agent message in one record, so the message needs no id.
+  countMessage(text) {
+    this.#absolutelyRight += Number(hasAbsolutelyRight(text));
+    this.#apologies += Number(hasApology(text));
+  }
+
   merge(counter) {
     const phrases = counter.toPhrases();
 
@@ -757,14 +811,15 @@ function stripInjectedTags(text) {
   return text.replace(INJECTED_TAGS_PATTERN, '').trim();
 }
 
+// The Agent SDK and print mode (`claude -p`) mark each record that a program wrote.
+function isPersonRecord(record) {
+  return !String(record?.entrypoint).startsWith(PROGRAMMATIC_ENTRYPOINT_PREFIX);
+}
+
 // A typed prompt of the main thread, as `history.jsonl` would show it. A slash command keeps its
 // arguments, so `isPrompt` judges it as it judges a line of `history.jsonl`.
 function toTypedPrompt(record) {
   if (!isMainUserRecord(record) || record.isMeta === true || record.isCompactSummary === true) {
-    return undefined;
-  }
-
-  if (String(record.entrypoint).startsWith(PROGRAMMATIC_ENTRYPOINT_PREFIX)) {
     return undefined;
   }
 
@@ -788,6 +843,14 @@ function toTypedPrompt(record) {
   return stripInjectedTags(text);
 }
 
+// A transcript keeps no paste marker. An image or a document is a block of its own, but a pasted
+// text joins the typed text.
+function hasAttachment(record) {
+  const blocks = Array.isArray(record.message.content) ? record.message.content : [];
+
+  return blocks.some((block) => block?.type !== 'text');
+}
+
 function isSkillText(record) {
   const isMainMeta = isMainUserRecord(record) && record.isMeta === true;
 
@@ -796,15 +859,22 @@ function isSkillText(record) {
 
 const FILE_EDIT_TOOLS = new Set(['Edit', 'MultiEdit', 'Write']);
 
-function countClaudeToolCall(block, { calledSkillNames, toolCalls }) {
+// Claude Code names an MCP tool `mcp__<server>__<tool>`. A server name holds no double underscore.
+const MCP_TOOL_NAME_PATTERN = /^mcp__(.+?)__(.+)$/u;
+
+function countClaudeToolCall(block, { skills, toolCalls }) {
+  const mcpToolName = MCP_TOOL_NAME_PATTERN.exec(block.name);
+
   if (FILE_EDIT_TOOLS.has(block.name)) {
     toolCalls.countEditedFile(block.input?.file_path);
   } else if (block.name === 'Skill') {
-    calledSkillNames.count(block.input?.skill);
+    skills.count(block.input?.skill);
+  } else if (mcpToolName !== null) {
+    toolCalls.countMcpToolCall(mcpToolName[1], mcpToolName[2]);
   }
 }
 
-async function readSessionAndCountPrompts(sessionId, transcripts, promptTally) {
+async function readSessionAndCountPrompts(sessionId, transcripts, { person, promptTally }) {
   // Claude Code writes one record for each content block of a message. A forked subagent copies
   // the records of its parent. Each copy repeats the message id with a usage snapshot. The last
   // snapshot holds the most output tokens.
@@ -812,9 +882,9 @@ async function readSessionAndCountPrompts(sessionId, transcripts, promptTally) {
   // they do not grow with the whole history.
   const usageByMessage = new Map();
   const toolCallIds = new Set();
+  const skillTextUuids = new Set();
   const models = new NameCounter(NAME_PATTERN);
-  const typedSkills = new NameCounter(NAME_PATTERN);
-  const calledSkillNames = new NameCounter(NAME_PATTERN);
+  const skills = new NameCounter(NAME_PATTERN);
   const typedCommandNames = new NameCounter(NAME_PATTERN);
   const toolCalls = new ToolCallTally();
   const range = new TimeRange();
@@ -829,22 +899,38 @@ async function readSessionAndCountPrompts(sessionId, transcripts, promptTally) {
     for await (const line of readLines(transcript)) {
       const record = parseRecord(line);
       const time = Date.parse(record?.timestamp);
-      const typedPrompt = isPromptSource ? toTypedPrompt(record) : undefined;
+      const isPersonDriven = isPersonRecord(record);
+      const typedPrompt = isPromptSource && isPersonDriven ? toTypedPrompt(record) : undefined;
 
       range.include(time);
       activity.include(time);
       promptTally.addTypedPrompt(typedPrompt, time);
 
+      if (typedPrompt !== undefined) {
+        person.addQuote({ hasAttachment: hasAttachment(record), prompt: typedPrompt, time });
+        person.addSlashCommand(typedPrompt);
+      }
+
       // A typed skill writes its command record and then its text record. The text record of a
-      // Skill tool call comes after the tool result instead, so the agent's own skills never count.
-      if (previousCommand !== undefined && isSkillText(record)) {
-        typedSkills.count(previousCommand);
+      // Skill tool call comes after the tool result instead, so that run counts once, by its call.
+      // A forked subagent copies both records with their uuids.
+      const isNewSkillText = isSkillText(record) && !skillTextUuids.has(record.uuid);
+
+      if (previousCommand !== undefined && isPersonDriven && isNewSkillText) {
+        skills.count(previousCommand);
+      }
+
+      if (isSkillText(record) && typeof record.uuid === 'string') {
+        skillTextUuids.add(record.uuid);
       }
 
       previousCommand = toTypedCommand(record);
-      typedCommandNames.count(previousCommand);
-      stops.count(record);
-      agentPhrases.count(record);
+
+      if (isPersonDriven) {
+        typedCommandNames.count(previousCommand);
+        stops.count(record);
+        agentPhrases.count(record);
+      }
 
       const messageId = record?.message?.id;
 
@@ -855,7 +941,7 @@ async function readSessionAndCountPrompts(sessionId, transcripts, promptTally) {
       const usage = toTokens(record.message.usage);
       const kept = usageByMessage.get(messageId);
 
-      if (kept === undefined) {
+      if (kept === undefined && isPersonDriven) {
         models.count(toUploadedModelName(record.message.model));
       }
 
@@ -869,9 +955,12 @@ async function readSessionAndCountPrompts(sessionId, transcripts, promptTally) {
         const isNewToolCall =
           block?.type === 'tool_use' && typeof block.id === 'string' && !toolCallIds.has(block.id);
 
+        if (isNewToolCall && isPersonDriven) {
+          countClaudeToolCall(block, { skills, toolCalls });
+        }
+
         if (isNewToolCall) {
           toolCallIds.add(block.id);
-          countClaudeToolCall(block, { calledSkillNames, toolCalls });
         }
       }
     }
@@ -880,15 +969,14 @@ async function readSessionAndCountPrompts(sessionId, transcripts, promptTally) {
   return {
     activeMs: activity.countActiveMs(),
     agentPhrases,
-    calledSkillNames,
     isSession: usageByMessage.size > 0,
     models,
     range,
+    skills,
     stops,
     tokens: [...usageByMessage.values()].reduce(addTokens, ZERO_TOKENS),
     toolCalls,
     typedCommandNames,
-    typedSkills,
   };
 }
 
@@ -956,62 +1044,39 @@ async function listCoworkProjectsDirs(coworkSessionsDir) {
   return projectsDirs;
 }
 
-async function readTranscriptsAndCountPrompts(projectsDirs, promptTally) {
-  const typedSkills = new NameCounter(NAME_PATTERN);
-  const knownSkillNames = new NameCounter(NAME_PATTERN);
-  const typedCommandNames = new NameCounter(NAME_PATTERN);
-  const transcriptTally = new TranscriptTally();
+async function readTranscriptsAndCountPrompts(projectsDirs, tallies) {
+  const transcriptTally = new TranscriptTally(tallies.person);
   const stops = new StopCounter();
   const agentPhrases = new AgentPhraseCounter();
 
   for (const projectsDir of projectsDirs) {
     for (const projectDir of await listSubfolders(projectsDir)) {
       for (const [sessionId, transcripts] of await listSessionTranscripts(projectDir)) {
-        const session = await readSessionAndCountPrompts(sessionId, transcripts, promptTally);
+        const session = await readSessionAndCountPrompts(sessionId, transcripts, tallies);
 
         transcriptTally.add(session);
-        typedSkills.merge(session.typedSkills);
-        knownSkillNames.merge(session.typedSkills);
-        knownSkillNames.merge(session.calledSkillNames);
-        typedCommandNames.merge(session.typedCommandNames);
         stops.merge(session.stops);
         agentPhrases.merge(session.agentPhrases);
       }
     }
   }
 
-  return { agentPhrases, knownSkillNames, stops, transcriptTally, typedCommandNames, typedSkills };
+  return { agentPhrases, stops, transcriptTally };
 }
 
-function selectCommands(slashCommands, { knownSkillNames, typedCommandNames }) {
-  return slashCommands.select(
-    (name) =>
-      (BUILT_IN_COMMANDS.has(name) || typedCommandNames.has(name)) && !knownSkillNames.has(name),
-  );
-}
-
-async function readClaudeCode(claudeConfigDir, coworkSessionsDir) {
-  const { promptTally, slashCommands } = await readClaudePromptHistory(claudeConfigDir);
+async function readClaudeCode(claudeConfigDir, coworkSessionsDir, person) {
+  const promptTally = await readClaudePromptHistory(claudeConfigDir, person);
   const projectsDirs = [
     join(claudeConfigDir, 'projects'),
     ...(await listCoworkProjectsDirs(coworkSessionsDir)),
   ];
 
-  const transcripts = await readTranscriptsAndCountPrompts(projectsDirs, promptTally);
-
-  const commands = selectCommands(slashCommands, {
-    knownSkillNames: transcripts.knownSkillNames,
-    typedCommandNames: transcripts.typedCommandNames,
-  });
+  const transcripts = await readTranscriptsAndCountPrompts(projectsDirs, { person, promptTally });
 
   return {
     block: {
       ...promptTally.toBlockFields(),
-      commands: commands.rank(),
-      ...promptTally.toWordFields(),
-      ...promptTally.toTypedShellCommandFields(),
       ...transcripts.transcriptTally.toBlockFields(),
-      skills: transcripts.typedSkills.rank(),
       stops: transcripts.stops.toStops(),
       agentPhrases: transcripts.agentPhrases.toPhrases(),
     },
@@ -1128,6 +1193,15 @@ function isRootThread(threadMeta) {
   return threadMeta?.source?.subagent === undefined && threadMeta?.source?.internal === undefined;
 }
 
+function isProgrammaticThread(threadMeta) {
+  return PROGRAMMATIC_ORIGINATOR_PATTERN.test(threadMeta?.originator);
+}
+
+// A person types, stops and reads in a root thread that no program started.
+function isPersonThread(threadMeta) {
+  return isRootThread(threadMeta) && !isProgrammaticThread(threadMeta);
+}
+
 // Codex CLI runs a `!` command of the developer as a command item with the source `user_shell`. It
 // writes no user message for it, and `history.jsonl` holds it after a `!`.
 function toCodexBashModeInput(item) {
@@ -1138,6 +1212,105 @@ function toCodexBashModeInput(item) {
   const script = toCodexShellScript(item.command);
 
   return script === undefined ? undefined : `${BASH_MODE_PREFIX}${script}`;
+}
+
+// The app and the TUI attach an image as a path or a data URL beside the typed text.
+function hasCodexAttachment(record) {
+  const { images, local_images: localImages } = record.payload;
+
+  return [images, localImages].some((list) => Array.isArray(list) && list.length > 0);
+}
+
+// Codex writes an MCP tool call as a completed item or as an end event. A call counts once, by its
+// id.
+function toCodexMcpToolCall(record) {
+  const payload = record?.payload;
+
+  if (record?.type !== 'event_msg') {
+    return undefined;
+  }
+
+  if (payload?.type === 'item_completed' && payload.item?.type === 'McpToolCall') {
+    return { id: payload.item.id, server: payload.item.server, tool: payload.item.tool };
+  }
+
+  if (payload?.type === 'mcp_tool_call_end') {
+    return {
+      id: payload.call_id,
+      server: payload.invocation?.server,
+      tool: payload.invocation?.tool,
+    };
+  }
+
+  return undefined;
+}
+
+// Codex adds the text of each skill that a prompt names with `$`, as a user message that starts
+// with this block.
+const CODEX_SKILL_PATTERN = /^\s*<skill>\s*<name>([^<]+)<\/name>/u;
+
+function listCodexSkillNames(record) {
+  const payload = record?.payload;
+
+  const isUserMessage =
+    record?.type === 'response_item' && payload?.type === 'message' && payload.role === 'user';
+
+  const blocks = isUserMessage && Array.isArray(payload.content) ? payload.content : [];
+
+  return blocks
+    .map((block) => CODEX_SKILL_PATTERN.exec(String(block?.text))?.[1])
+    .filter((name) => name !== undefined);
+}
+
+// Codex answers an approval that the person denied with one of these tool outputs. A tool that
+// fails for another reason can answer `rejected by user` too, so that answer does not count.
+const CODEX_REJECTION_OUTPUTS = new Set([
+  'exec command rejected by user',
+  'patch rejected by user',
+]);
+const CODEX_TOOL_OUTPUT_TYPES = new Set(['function_call_output', 'custom_tool_call_output']);
+
+function toCodexOutputText(output) {
+  if (typeof output === 'string') {
+    return output;
+  }
+
+  const items = Array.isArray(output) ? output : [];
+
+  return items
+    .filter((item) => typeof item?.text === 'string')
+    .map((item) => item.text)
+    .join('');
+}
+
+function toCodexStops(record) {
+  const payload = record?.payload;
+
+  const isInterrupt =
+    record?.type === 'event_msg' &&
+    payload?.type === 'turn_aborted' &&
+    payload.reason === 'interrupted';
+
+  const isRejection =
+    record?.type === 'response_item' &&
+    CODEX_TOOL_OUTPUT_TYPES.has(payload?.type) &&
+    CODEX_REJECTION_OUTPUTS.has(toCodexOutputText(payload.output).trim());
+
+  return { interrupts: Number(isInterrupt), rejections: Number(isRejection) };
+}
+
+function countCodexPersonRecord(record, time, { agentPhrases, person, stops }) {
+  const payload = record?.payload;
+
+  for (const name of listCodexSkillNames(record)) {
+    person.addSkillRun(name);
+  }
+
+  stops.add(toCodexStops(record), time);
+
+  if (payload?.type === 'agent_message' && typeof payload.message === 'string') {
+    agentPhrases.countMessage(payload.message);
+  }
 }
 
 function toCodexTypedPrompt(record) {
@@ -1161,7 +1334,8 @@ function toCodexTypedPrompt(record) {
 // Each thread has its own rollout file. A fork copies the records of its parent first, and a
 // `thread_settings_applied` record with its own thread id ends the copy. An older Codex CLI writes
 // no such record, so a fork without one counts the token counts of the whole file.
-async function readRolloutAndCountPrompts(rollout, promptTally) {
+async function readRolloutAndCountPrompts(rollout, tallies) {
+  const { mcpToolCallIds, person, promptTally } = tallies;
   const fileTokens = new ThreadTokens();
   const forkTokens = new ThreadTokens();
   const fileToolCalls = new ToolCallTally();
@@ -1185,9 +1359,7 @@ async function readRolloutAndCountPrompts(rollout, promptTally) {
       threadMeta = payload;
 
       isPromptSource =
-        isRootThread(threadMeta) &&
-        !PROGRAMMATIC_ORIGINATOR_PATTERN.test(threadMeta?.originator) &&
-        !promptTally.hasHistorySessionId(threadMeta?.id);
+        isPersonThread(threadMeta) && !promptTally.hasHistorySessionId(threadMeta?.id);
     }
 
     const endsFork =
@@ -1205,8 +1377,36 @@ async function readRolloutAndCountPrompts(rollout, promptTally) {
 
     const isOwnRecord = threadMeta?.forked_from_id === undefined || hasForkEnd;
     const typedPrompt = isPromptSource && isOwnRecord ? toCodexTypedPrompt(record) : undefined;
+    const mcpToolCall = toCodexMcpToolCall(record);
+    const isPersonDriven = !isProgrammaticThread(threadMeta);
 
     promptTally.addTypedPrompt(typedPrompt, time);
+
+    if (typedPrompt !== undefined) {
+      person.addQuote({ hasAttachment: hasCodexAttachment(record), prompt: typedPrompt, time });
+    }
+
+    if (isOwnRecord && isPersonThread(threadMeta)) {
+      countCodexPersonRecord(record, time, tallies);
+    }
+
+    // The ids span every rollout, so a fork that copies a call with no end of its copy counts it
+    // once. Thus the call counts in either tally of the thread.
+    const isNewMcpToolCall =
+      typeof mcpToolCall?.id === 'string' && !mcpToolCallIds.has(mcpToolCall.id);
+
+    if (isNewMcpToolCall && isPersonDriven) {
+      fileToolCalls.countMcpToolCall(mcpToolCall.server, mcpToolCall.tool);
+      forkToolCalls.countMcpToolCall(mcpToolCall.server, mcpToolCall.tool);
+    }
+
+    if (isNewMcpToolCall && mcpToolCallIds.size >= MAX_MCP_TOOL_CALL_IDS) {
+      mcpToolCallIds.delete(mcpToolCallIds.values().next().value);
+    }
+
+    if (isNewMcpToolCall) {
+      mcpToolCallIds.add(mcpToolCall.id);
+    }
 
     if (record?.type === 'turn_context') {
       model = payload?.model;
@@ -1220,7 +1420,7 @@ async function readRolloutAndCountPrompts(rollout, promptTally) {
       }
     }
 
-    if (record?.type === 'event_msg' && payload?.type === 'item_completed') {
+    if (record?.type === 'event_msg' && payload?.type === 'item_completed' && isPersonDriven) {
       countCodexItem(payload.item, fileToolCalls);
 
       if (hasForkEnd) {
@@ -1234,7 +1434,8 @@ async function readRolloutAndCountPrompts(rollout, promptTally) {
   return {
     activeMs: activity.countActiveMs(),
     isSession: isRootThread(threadMeta) && threadTokens.hasResponse,
-    models: threadTokens.models,
+    // A program picks the model of its thread, so the model is no choice of the person.
+    models: isProgrammaticThread(threadMeta) ? new NameCounter(NAME_PATTERN) : threadTokens.models,
     range,
     tokens: threadTokens.tokens,
     toolCalls: hasForkEnd ? forkToolCalls : fileToolCalls,
@@ -1306,8 +1507,8 @@ async function* listRolloutsInBothFolders(codexHome) {
   yield* archivedRolloutsByName.values();
 }
 
-async function readRolloutsAndCountPrompts(codexHome, promptTally) {
-  const transcriptTally = new TranscriptTally();
+async function readRolloutsAndCountPrompts(codexHome, tallies) {
+  const transcriptTally = new TranscriptTally(tallies.person);
   let skippedRolloutCount = 0;
 
   for await (const rollout of listRolloutsInBothFolders(codexHome)) {
@@ -1316,21 +1517,32 @@ async function readRolloutsAndCountPrompts(codexHome, promptTally) {
       continue;
     }
 
-    transcriptTally.add(await readRolloutAndCountPrompts(rollout, promptTally));
+    transcriptTally.add(await readRolloutAndCountPrompts(rollout, tallies));
   }
 
   return { skippedRolloutCount, transcriptTally };
 }
 
-async function readCodex(codexHome) {
-  const promptTally = await readCodexPromptHistory(codexHome);
-  const rollouts = await readRolloutsAndCountPrompts(codexHome, promptTally);
+async function readCodex(codexHome, person) {
+  const promptTally = await readCodexPromptHistory(codexHome, person);
+  const stops = new StopCounter();
+  const agentPhrases = new AgentPhraseCounter();
+  // A fork copies the MCP tool calls of its parent into its own rollout with the same ids.
+  const mcpToolCallIds = new Set();
+  const rollouts = await readRolloutsAndCountPrompts(codexHome, {
+    agentPhrases,
+    mcpToolCallIds,
+    person,
+    promptTally,
+    stops,
+  });
 
   return {
     block: {
       ...promptTally.toBlockFields(),
-      ...promptTally.toTypedShellCommandFields(),
       ...rollouts.transcriptTally.toBlockFields(),
+      stops: stops.toStops(),
+      agentPhrases: agentPhrases.toPhrases(),
     },
     promptTally,
     skippedRolloutCount: rollouts.skippedRolloutCount,
@@ -1373,9 +1585,93 @@ async function readChatExport(chatApp, exportDir) {
   };
 }
 
-async function buildProfile({ chatExportDirs, claudeConfigDir, codexHome, coworkSessionsDir }) {
-  const claudeCode = await readClaudeCode(claudeConfigDir, coworkSessionsDir);
-  const codex = await readCodex(codexHome);
+// The counts of the person over every agent. A ranking over the agents comes from these merged
+// counts, never from the top names of each agent.
+class PersonTally {
+  #models = new NameCounter(NAME_PATTERN);
+  #skills = new NameCounter(NAME_PATTERN);
+  #slashCommands = new NameCounter(NAME_PATTERN);
+  #typedCommandNames = new NameCounter(NAME_PATTERN);
+  #toolCalls = new ToolCallTally();
+  #promptText;
+  #quotePool = new QuotePool();
+
+  constructor(markedWordsByNumber) {
+    this.#promptText = new PromptTextTally(markedWordsByNumber);
+  }
+
+  addPromptText(text) {
+    this.#promptText.count(text);
+  }
+
+  addQuote(quote) {
+    this.#quotePool.add(quote);
+  }
+
+  addSlashCommand(prompt) {
+    this.#slashCommands.count(toSlashCommandName(prompt));
+  }
+
+  addSkillRun(name) {
+    this.#skills.count(name);
+  }
+
+  // A Codex thread names no typed command, and a typed Codex skill counts by its own record.
+  addTranscript({ models, skills, toolCalls, typedCommandNames }) {
+    this.#models.merge(models);
+    this.#toolCalls.merge(toolCalls);
+
+    if (skills !== undefined) {
+      this.#skills.merge(skills);
+      this.#typedCommandNames.merge(typedCommandNames);
+    }
+  }
+
+  toQuoteSample() {
+    return this.#quotePool.toSample();
+  }
+
+  toWordSample() {
+    return this.#promptText.toWordSample();
+  }
+
+  toProfileFields() {
+    const { fields, skippedWordNumbers } = this.#promptText.toProfileFields();
+
+    return {
+      fields: {
+        ...fields,
+        skills: this.#skills.rank(),
+        commands: this.#selectCommands().rank(),
+        models: this.#models.rank(),
+        ...this.#toolCalls.toProfileFields(),
+      },
+      skippedWordNumbers,
+    };
+  }
+
+  // A name counts as a command when Claude Code has it built in or a transcript shows it typed. A
+  // skill typed as a slash command never counts as a command.
+  #selectCommands() {
+    return this.#slashCommands.select(
+      (name) =>
+        (BUILT_IN_COMMANDS.has(name) || this.#typedCommandNames.has(name)) &&
+        !this.#skills.has(name),
+    );
+  }
+}
+
+async function readAgents({ claudeConfigDir, codexHome, coworkSessionsDir }, markedWordsByNumber) {
+  const person = new PersonTally(markedWordsByNumber);
+
+  const claudeCode = await readClaudeCode(claudeConfigDir, coworkSessionsDir, person);
+  const codex = await readCodex(codexHome, person);
+
+  return { claudeCode, codex, person };
+}
+
+async function buildProfile({ chatExportDirs, ...agentHistoryDirs }, markedWordsByNumber) {
+  const { claudeCode, codex, person } = await readAgents(agentHistoryDirs, markedWordsByNumber);
   const hasClaudeCode = hasAgentHistory(claudeCode.block);
   const hasCodex = hasAgentHistory(codex.block);
   const chats = [];
@@ -1399,13 +1695,16 @@ async function buildProfile({ chatExportDirs, claudeConfigDir, codexHome, cowork
     chats.push(chat);
   }
 
-  return {
+  const { fields, skippedWordNumbers } = person.toProfileFields();
+
+  const profile = {
     schemaVersion: SCHEMA_VERSION,
     activeDays: PromptTally.countActiveDays([
       claudeCode.promptTally,
       codex.promptTally,
       ...chats.map((chat) => chat.promptTally),
     ]),
+    ...fields,
     ...(hasClaudeCode && { claudeCode: claudeCode.block }),
     ...(hasCodex && { codex: codex.block }),
     ...Object.fromEntries(
@@ -1414,6 +1713,8 @@ async function buildProfile({ chatExportDirs, claudeConfigDir, codexHome, cowork
         .map((chat) => [chat.key, chat.block]),
     ),
   };
+
+  return { profile, quoteCandidates: person.toQuoteSample(), skippedWordNumbers };
 }
 
 class UploadError extends Error {}
@@ -1689,12 +1990,17 @@ function readOrigin() {
 
 // Prints the sample for the agent and saves it. The pick reads the saved sample to map each number
 // to the text that the agent saw.
-async function writeSample(claudeConfigDir) {
-  const candidates = await readQuoteSample(claudeConfigDir);
+async function writeSample(historyDirs) {
+  const { person } = await readAgents(historyDirs);
+  const candidates = person.toQuoteSample();
+  const words = person.toWordSample();
 
-  await writePrivateJson(join(getConfigDir(), 'sample.json'), { candidates });
+  await writePrivateJson(join(getConfigDir(), 'sample.json'), {
+    candidates,
+    words: words.map(({ word }) => word),
+  });
 
-  process.stdout.write(describeSample(candidates));
+  process.stdout.write(`${describeSample(candidates)}${describeWordSample(words)}`);
 }
 
 async function readSample(samplePath) {
@@ -1708,12 +2014,14 @@ async function readSample(samplePath) {
     throw new PickError('The sample file is broken. Run the script with --sample again.');
   }
 
-  return Array.isArray(value?.candidates) ? value.candidates : [];
+  return {
+    candidates: Array.isArray(value?.candidates) ? value.candidates : [],
+    words: Array.isArray(value?.words) ? value.words : [],
+  };
 }
 
 // Prints the story link only. The upload token stays in the file, out of the agent transcript.
-// The quotes come from the Claude Code history, so they join the Claude Code block.
-async function uploadProfile(historyDirs, pick) {
+async function uploadProfile(historyDirs, { groups, pick, ...wordMarkFlags }) {
   const origin = readOrigin();
   const uploadsPath = join(getConfigDir(), 'uploads.json');
 
@@ -1724,29 +2032,34 @@ async function uploadProfile(historyDirs, pick) {
   }
 
   const samplePath = join(getConfigDir(), 'sample.json');
+  const hasWordMarks = WORD_MARKS.some((mark) => wordMarkFlags[mark] !== undefined);
+  const shown =
+    pick === undefined && !hasWordMarks
+      ? { candidates: [], words: [] }
+      : await readSample(samplePath);
+
+  const { profile, quoteCandidates, skippedWordNumbers } = await buildProfile(
+    historyDirs,
+    readWordMarks(wordMarkFlags, shown.words),
+  );
 
   const { quotes, skippedNumbers } =
     pick === undefined
-      ? { quotes: { frustrated: [], repeated: [] }, skippedNumbers: [] }
-      : pickQuotes(
-          pick,
-          await readSample(samplePath),
-          await readQuoteSample(historyDirs.claudeConfigDir),
-        );
+      ? { quotes: { recent: [], repeated: [] }, skippedNumbers: [] }
+      : pickQuotes({ groups, pick }, shown.candidates, quoteCandidates);
 
   for (const number of skippedNumbers) {
     process.stderr.write(`Quote ${number} is not in the history now, so it does not upload.\n`);
   }
 
+  for (const number of skippedWordNumbers) {
+    process.stderr.write(`Word ${number} is not in the history now, so its mark counts nothing.\n`);
+  }
+
   const uploads = await readUploads(uploadsPath);
   const ownerName = await readOwnerName();
-  const profile = await buildProfile(historyDirs);
 
-  const payload = {
-    ...profile,
-    ...(profile.claudeCode && { claudeCode: { ...profile.claudeCode, quotes } }),
-    ownerName,
-  };
+  const payload = { ...profile, quotes, ownerName };
 
   const sent = await sendProfile({
     body: JSON.stringify(payload),
@@ -1771,7 +2084,9 @@ async function runRequestedMode() {
     options: {
       ...Object.fromEntries(CHAT_APPS.map((chatApp) => [chatApp.flag, { type: 'string' }])),
       output: { type: 'string' },
+      group: { default: [], multiple: true, type: 'string' },
       pick: { type: 'string' },
+      ...Object.fromEntries(WORD_MARKS.map((mark) => [mark, { type: 'string' }])),
       sample: { type: 'boolean' },
       upload: { type: 'boolean' },
     },
@@ -1787,11 +2102,16 @@ async function runRequestedMode() {
   };
 
   if (options.sample) {
-    await writeSample(historyDirs.claudeConfigDir);
+    await writeSample(historyDirs);
   } else if (options.upload) {
-    await uploadProfile(historyDirs, options.pick);
+    await uploadProfile(historyDirs, {
+      groups: options.group,
+      pick: options.pick,
+      ...Object.fromEntries(WORD_MARKS.map((mark) => [mark, options[mark]])),
+    });
   } else {
-    const payload = `${JSON.stringify(await buildProfile(historyDirs), null, 2)}\n`;
+    const { profile } = await buildProfile(historyDirs);
+    const payload = `${JSON.stringify(profile, null, 2)}\n`;
 
     if (options.output === undefined) {
       process.stdout.write(payload);

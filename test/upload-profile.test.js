@@ -78,9 +78,17 @@ async function sample(machine) {
   return runScript(process.execPath, [SCRIPT, '--sample'], {
     env: {
       CLAUDE_CONFIG_DIR: machine.claudeConfigDir,
+      HOME: machine.home,
       XDG_CONFIG_HOME: join(machine.home, 'config'),
     },
   });
+}
+
+async function sampleQuotes(machine) {
+  const { stdout } = await sample(machine);
+  const [quoteSample] = stdout.split('Most used words:\n');
+
+  return quoteSample;
 }
 
 async function upload(machine, site, extraArgs = []) {
@@ -199,7 +207,7 @@ test('a plain upload sends no quotes', async (context) => {
 
   await upload(machine, site);
 
-  assert.deepEqual(site.requests[0].body.claudeCode.quotes, { frustrated: [], repeated: [] });
+  assert.deepEqual(site.requests[0].body.quotes, { recent: [], repeated: [] });
 });
 
 test('an upload sends the quotes the agent picked from the sample and forgets the sample', async (context) => {
@@ -207,15 +215,15 @@ test('an upload sends the quotes the agent picked from the sample and forgets th
     'run the tests',
     'fix it',
     'run the tests',
-    'WHAT IS THIS',
+    'WHAT IS THIS MESS',
     'fix it',
-    'why?!',
+    'why is it red?!',
     'run the tests',
   ]);
 
   const site = await startSite(context, [201]);
 
-  const { stdout } = await sample(machine);
+  const stdout = await sampleQuotes(machine);
 
   await upload(machine, site, ['--pick', '1,4']);
 
@@ -227,14 +235,14 @@ test('an upload sends the quotes the agent picked from the sample and forgets th
       'Repeated prompts:',
       '1. (typed 3 times) run the tests',
       '2. (typed 2 times) fix it',
-      'Frustrated prompts:',
-      '3. why?!',
-      '4. WHAT IS THIS',
+      'Recent prompts:',
+      '3. why is it red?!',
+      '4. WHAT IS THIS MESS',
       '',
     ].join('\n'),
   );
-  assert.deepEqual(request.body.claudeCode.quotes, {
-    frustrated: ['WHAT IS THIS'],
+  assert.deepEqual(request.body.quotes, {
+    recent: ['WHAT IS THIS MESS'],
     repeated: [{ text: 'run the tests', uses: 3 }],
   });
   assert.ok(validateProfile(request.body), JSON.stringify(validateProfile.errors));
@@ -246,15 +254,71 @@ test('an upload keeps a masked quote as the sample showed it', async (context) =
   const machine = await createMachineWithPrompts(context, [prompt, prompt]);
   const site = await startSite(context, [201]);
 
-  const { stdout } = await sample(machine);
+  const stdout = await sampleQuotes(machine);
 
   await upload(machine, site, ['--pick', '1']);
 
   assert.equal(stdout, 'Repeated prompts:\n1. (typed 2 times) mail [email] now\n');
-  assert.deepEqual(site.requests[0].body.claudeCode.quotes, {
-    frustrated: [],
+  assert.deepEqual(site.requests[0].body.quotes, {
+    recent: [],
     repeated: [{ text: 'mail [email] now', uses: 2 }],
   });
+});
+
+test('a group sums the uses of the prompts that mean the same and shows the most used one', async (context) => {
+  const machine = await createMachineWithPrompts(context, ['ok', 'oki', 'ok', 'oki', 'ok']);
+  const site = await startSite(context, [201]);
+
+  const stdout = await sampleQuotes(machine);
+
+  await upload(machine, site, ['--group', '1,2', '--pick', '2']);
+
+  assert.equal(stdout, 'Repeated prompts:\n1. (typed 3 times) ok\n2. (typed 2 times) oki\n');
+  assert.deepEqual(site.requests[0].body.quotes, {
+    recent: [],
+    repeated: [{ text: 'ok', uses: 5 }],
+  });
+});
+
+test('a group of one short prompt typed once stays out of the repeated quotes', async (context) => {
+  const newerPrompts = Array.from({ length: 10 }, (_, index) => `why is test ${index} red`);
+  const machine = await createMachineWithPrompts(context, ['ok go', ...newerPrompts]);
+  const site = await startSite(context, [201]);
+
+  const stdout = await sampleQuotes(machine);
+
+  await assert.rejects(upload(machine, site, ['--group', '11', '--pick', '11']), (error) => {
+    assert.match(error.stderr, /Quote 11 is typed once/u);
+
+    return true;
+  });
+
+  assert.match(stdout, /Short prompts typed once:\n11\. ok go\n/u);
+  assert.equal(site.requests.length, 0);
+});
+
+test('a group number that the new sample lacks adds no uses', async (context) => {
+  const machine = await createMachineWithPrompts(context, ['ok', 'ok', 'ok']);
+  const site = await startSite(context, [201]);
+
+  await sample(machine);
+
+  const saved = JSON.parse(await readFile(machine.samplePath, 'utf8'));
+
+  const candidates = [
+    saved.candidates[0],
+    { key: 'a key that no prompt has', kind: 'repeated', text: 'okey', uses: 999_999 },
+  ];
+
+  await writeFile(machine.samplePath, JSON.stringify({ ...saved, candidates }));
+
+  const { stderr } = await upload(machine, site, ['--group', '1,2', '--pick', '1']);
+
+  assert.deepEqual(site.requests[0].body.quotes, {
+    recent: [],
+    repeated: [{ text: 'ok', uses: 3 }],
+  });
+  assert.match(stderr, /Quote 2 is not in the history now/u);
 });
 
 test('an edited sample file uploads nothing new', async (context) => {
@@ -267,17 +331,19 @@ test('an edited sample file uploads nothing new', async (context) => {
 
   await sample(machine);
 
+  const saved = JSON.parse(await readFile(machine.samplePath, 'utf8'));
+
   const candidates = [
-    { kind: 'repeated', text: 'run the tests', uses: 999_999 },
-    { kind: 'frustrated', text: 'any text the agent wrote' },
+    { ...saved.candidates[0], text: 'any text the agent wrote', uses: 999_999 },
+    { key: 'a key that no prompt has', kind: 'recent', text: 'any text the agent wrote' },
   ];
 
-  await writeFile(machine.samplePath, JSON.stringify({ candidates }));
+  await writeFile(machine.samplePath, JSON.stringify({ ...saved, candidates }));
 
   const { stderr } = await upload(machine, site, ['--pick', '1,2']);
 
-  assert.deepEqual(site.requests[0].body.claudeCode.quotes, {
-    frustrated: [],
+  assert.deepEqual(site.requests[0].body.quotes, {
+    recent: [],
     repeated: [{ text: 'run the tests', uses: 2 }],
   });
   assert.match(stderr, /Quote 2 is not in the history now/u);
@@ -285,7 +351,7 @@ test('an edited sample file uploads nothing new', async (context) => {
 
 for (const { name, pick, message } of [
   { message: /no quote 3/u, name: 'a number past the sample', pick: '3' },
-  { message: /picked twice/u, name: 'a number picked twice', pick: '1,1' },
+  { message: /names quote 1 twice/u, name: 'a number picked twice', pick: '1,1' },
   { message: /by their numbers/u, name: 'text', pick: 'run the tests' },
   { message: /by their numbers/u, name: 'an empty pick', pick: '' },
 ]) {
@@ -331,6 +397,103 @@ test('an upload refuses a pick when no sample exists', async (context) => {
 
     return true;
   });
+});
+
+test('a pick of one of two prompts that mask to the same text uploads its own uses', async (context) => {
+  const machine = await createMachineWithPrompts(context, [
+    'mail ada@example.com now',
+    'mail ada@example.com now',
+    'mail ada@example.com now',
+    'mail bob@example.com now',
+    'mail bob@example.com now',
+  ]);
+
+  const site = await startSite(context, [201, 204]);
+
+  const stdout = await sampleQuotes(machine);
+
+  await upload(machine, site, ['--pick', '2']);
+  await sample(machine);
+  await upload(machine, site, ['--group', '1,2', '--pick', '1']);
+
+  assert.equal(
+    stdout,
+    'Repeated prompts:\n1. (typed 3 times) mail [email] now\n2. (typed 2 times) mail [email] now\n',
+  );
+  assert.deepEqual(site.requests[0].body.quotes.repeated, [{ text: 'mail [email] now', uses: 2 }]);
+  assert.deepEqual(site.requests[1].body.quotes.repeated, [{ text: 'mail [email] now', uses: 5 }]);
+});
+
+test('a pick uploads the prompt when its most used spelling changed after the sample', async (context) => {
+  const machine = await createMachineWithPrompts(context, ['ok', 'ok']);
+  const site = await startSite(context, [201]);
+
+  await sample(machine);
+
+  const history = join(machine.claudeConfigDir, 'history.jsonl');
+  const later = ['OK', 'OK', 'OK'].map((display, index) =>
+    JSON.stringify({ display, pastedContents: {}, timestamp: 1790900000000 + index * 60_000 }),
+  );
+
+  await writeFile(history, `${await readFile(history, 'utf8')}${later.join('\n')}\n`);
+
+  const { stderr } = await upload(machine, site, ['--pick', '1']);
+
+  assert.deepEqual(site.requests[0].body.quotes.repeated, [{ text: 'OK', uses: 5 }]);
+  assert.doesNotMatch(stderr, /not in the history now/u);
+});
+
+test('the sample lists the most used words, and --swear counts the prompts that hold a marked word', async (context) => {
+  const machine = await createMachineWithPrompts(context, [
+    'salak bu',
+    'yine salak salak',
+    'tamam',
+  ]);
+  const site = await startSite(context, [201]);
+
+  const { stdout } = await sample(machine);
+
+  await upload(machine, site, ['--swear', '1']);
+
+  const [request] = site.requests;
+
+  assert.match(
+    stdout,
+    /Most used words:\n1\. \(typed 3 times\) salak\n2\. \(typed 1 times\) bu\n/u,
+  );
+  assert.equal(request.body.promptsWithSwearWord, 2);
+  assert.equal(request.body.promptsWithPlease, 0);
+  assert.ok(validateProfile(request.body), JSON.stringify(validateProfile.errors));
+});
+
+test('--filler takes a marked word out of the top words', async (context) => {
+  const machine = await createMachineWithPrompts(context, ['için test', 'için kod', 'için']);
+  const site = await startSite(context, [201]);
+
+  await sample(machine);
+  await upload(machine, site, ['--filler', '1']);
+
+  assert.deepEqual(site.requests[0].body.topWords, [
+    { uses: 1, word: 'kod' },
+    { uses: 1, word: 'test' },
+  ]);
+});
+
+test('a marked word that the new sample lacks counts nothing', async (context) => {
+  const machine = await createMachineWithPrompts(context, ['salak bu', 'salak']);
+  const site = await startSite(context, [201]);
+
+  await sample(machine);
+
+  const saved = JSON.parse(await readFile(machine.samplePath, 'utf8'));
+
+  await writeFile(machine.samplePath, JSON.stringify({ ...saved, words: ['bu', 'zorblax'] }));
+
+  const { stderr } = await upload(machine, site, ['--swear', '2', '--thanks', '1']);
+
+  assert.equal(site.requests[0].body.promptsWithSwearWord, 0);
+  assert.equal(site.requests[0].body.promptsWithThanks, 1);
+  assert.match(stderr, /Word 2 is not in the history now/u);
 });
 
 // Stands in for a site that answers each request with `answer(request, response)`.

@@ -30,7 +30,20 @@ test('the consent text names the typed shell commands and the edited files', asy
   const consent = skill.slice(skill.indexOf('## 1.'), skill.indexOf('## 2.'));
 
   assert.match(consent, /ten shell commands you typed most in bash mode/);
-  assert.match(consent, /ten files it edited most/);
+  assert.match(consent, /ten files your agents edited most/);
+});
+
+test('the consent text names the skill, MCP and word rankings of every agent', async () => {
+  const skill = await readFile(new URL('../skills/wrapped/SKILL.md', import.meta.url), 'utf8');
+  const consent = skill.slice(skill.indexOf('## 1.'), skill.indexOf('## 2.'));
+
+  for (const line of [
+    'The names of your ten most used skills, typed or run by an agent, and of your slash commands, with their counts.',
+    'The names of your ten most called MCP tools and servers, with their counts. A server name is the name you gave it, so it can hold a company or project name.',
+    'Any word you typed can upload, also the name of a person, a company or a project, except a filler word',
+  ]) {
+    assert.ok(consent.includes(line), line);
+  }
 });
 
 test('the upload step names the export flags and the delete rule for each temporary folder', async () => {
@@ -82,7 +95,10 @@ test('the quote step picks from both kinds and keeps the skip rules', async () =
   const quotes = skill.slice(skill.indexOf('## 4.'), skill.indexOf('## 5.'));
 
   assert.match(quotes, /Pick from both kinds\./);
-  assert.match(quotes, /It is no reason to skip one\. The skip rules below still apply\./);
+  assert.match(
+    quotes,
+    /The tone of a prompt is no reason to skip it\. The skip rules below still apply\./,
+  );
   assert.match(
     quotes,
     /Skip a candidate with a slur, or with an insult aimed at a group of people\./,

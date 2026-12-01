@@ -1,6 +1,7 @@
+import { createReadStream } from 'node:fs';
 import { join } from 'node:path';
 
-import { BYTE_ORDER_MARK, listEntries, MS_PER_SECOND, readChunks } from './history.mjs';
+import { BYTE_ORDER_MARK, listEntries, MS_PER_SECOND } from './history.mjs';
 
 // Bound: the script holds one conversation at a time, and never one larger than this.
 const MAX_CONVERSATION_MIB = 64;
@@ -29,6 +30,8 @@ const TYPED_CONTENT_TYPES = new Set(['text', 'multimodal_text']);
 export class ChatExportError extends Error {}
 
 class JsonArrayError extends Error {}
+
+const NO_TOP_LEVEL_ARRAY = 'holds no top-level array of objects';
 
 // Finds the objects of a top-level JSON array in a byte stream. It tracks the strings and their
 // escapes, so a bracket inside a string never ends an object.
@@ -85,7 +88,7 @@ class JsonArrayScanner {
       } else if (this.#state === 'betweenItems' && byte === CLOSE_BRACKET) {
         this.#state = 'afterArray';
       } else if (this.#state !== 'betweenItems' || byte !== COMMA) {
-        throw new JsonArrayError('holds no top-level array of objects');
+        throw new JsonArrayError(NO_TOP_LEVEL_ARRAY);
       }
     }
 
@@ -94,9 +97,12 @@ class JsonArrayScanner {
     }
   }
 
-  // A file that the reader skips gives no bytes, so a stream with no array holds no item.
   finish() {
-    if (this.#state === 'betweenItems' || this.#state === 'inItem') {
+    if (this.#state === 'beforeArray') {
+      throw new JsonArrayError(NO_TOP_LEVEL_ARRAY);
+    }
+
+    if (this.#state !== 'afterArray') {
       throw new JsonArrayError('ends before its top-level array closes');
     }
   }
@@ -207,7 +213,7 @@ export class ChatExport {
     const scanner = new JsonArrayScanner(MAX_CONVERSATION_BYTES);
 
     try {
-      for await (const chunk of readChunks(path)) {
+      for await (const chunk of createReadStream(path)) {
         for (const item of scanner.scan(chunk)) {
           const conversation = this.#parseOrCountSkipped(item);
 
@@ -221,6 +227,11 @@ export class ChatExport {
     } catch (error) {
       if (error instanceof JsonArrayError) {
         throw new ChatExportError(`The export file ${path} ${error.message}.`);
+      }
+
+      // A failed read of the file system carries the failed system call, such as `open`.
+      if (error.syscall !== undefined) {
+        throw new ChatExportError(`The script cannot read the export file ${path}: ${error.code}.`);
       }
 
       throw error;

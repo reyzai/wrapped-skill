@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { chmod, mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
@@ -13,6 +13,17 @@ const TUESDAY = 1;
 // A Tuesday that no fixture history holds.
 const SENT_AT = '2026-05-05T09:00:00Z';
 const SENT_AT_SECONDS = Date.parse(SENT_AT) / 1000;
+
+const BROKEN_EXPORT_FILES = [
+  { content: '[{"a":1}', fileKind: 'a cut-off', problem: 'ends before its top-level array closes' },
+  { content: '{}', fileKind: 'a non-array', problem: 'holds no top-level array of objects' },
+  { content: '', fileKind: 'an empty', problem: 'holds no top-level array of objects' },
+  {
+    content: ' \n\t',
+    fileKind: 'a whitespace-only',
+    problem: 'holds no top-level array of objects',
+  },
+];
 
 async function createExportDir(context, conversationsByFileName) {
   const exportDir = await mkdtemp(join(tmpdir(), 'wrapped-export-'));
@@ -37,6 +48,18 @@ async function buildProfile(args) {
   const { stderr, stdout } = await runWithExports(args);
 
   return { profile: JSON.parse(stdout), stderr };
+}
+
+function determineUnreadableFileSkipReason() {
+  if (process.platform === 'win32') {
+    return 'Windows ignores the read bits of chmod, so the test cannot make a file unreadable.';
+  }
+
+  if (process.getuid() === 0) {
+    return 'Root reads a file that has no read permission.';
+  }
+
+  return undefined;
 }
 
 function toClaudeChatMessage(sender, text) {
@@ -209,6 +232,37 @@ test('fails with a clear error when the export folder holds no conversations.jso
     stderr: `Found no conversations.json and no conversations-000.json in ${exportDir}. Pass the folder of the unzipped export.\n`,
   });
 });
+
+for (const { content, fileKind, problem } of BROKEN_EXPORT_FILES) {
+  test(`fails with a clear error on ${fileKind} conversations file`, async (context) => {
+    const exportDir = await createExportDir(context, {});
+    const path = join(exportDir, 'conversations.json');
+
+    await writeFile(path, content);
+
+    await assert.rejects(runWithExports(['--chatgpt-export', exportDir]), {
+      code: 1,
+      stderr: `The export file ${path} ${problem}.\n`,
+    });
+  });
+}
+
+test(
+  'fails with a clear error when the script cannot read a conversations file',
+  { skip: determineUnreadableFileSkipReason() },
+  async (context) => {
+    const exportDir = await createExportDir(context, {});
+    const path = join(exportDir, 'conversations.json');
+
+    await writeFile(path, '[]');
+    await chmod(path, 0o000);
+
+    await assert.rejects(runWithExports(['--claude-chat-export', exportDir]), {
+      code: 1,
+      stderr: `The script cannot read the export file ${path}: EACCES.\n`,
+    });
+  },
+);
 
 test('makes no profile from a chat export alone', async (context) => {
   const exportDir = await createExportDir(context, {

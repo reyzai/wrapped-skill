@@ -4,7 +4,14 @@ This page holds the rules of each number that the script counts, the quote scrub
 
 ## Build the profile
 
-`skills/wrapped/scripts/build-profile.mjs` reads the Claude Code and Codex history and writes one profile payload. It imports only `node:` modules and runs on Node.js 20 or newer. It reads compressed Codex session files on Node.js 22.15 or newer only. On an older version, from Node.js 18.3, or from 16.17 on the Node.js 16 line, it prints an error and exits with code 1. No file of the script uses syntax that Node.js 16.17 cannot parse. The script imports `parseArgs` from `node:util`, which came in Node.js 18.3 and 16.17. So an older Node.js, Node.js 17 and Node.js 18.0 to 18.2 stop on that import with their own error, before the check runs.
+`skills/wrapped/scripts/build-profile.mjs` reads the Claude Code and Codex history and writes one profile payload. It imports only `node:` modules and runs on Node.js 20 or newer. It reads compressed Codex session files only on Node.js 22.15 or newer, but not on 23.0 to 23.7.
+
+On an older Node.js, the result depends on the version:
+
+- Node.js 18.3 to 19, and 16.17 or newer on the 16 line: the script prints an error and exits with code 1.
+- An older Node.js, Node.js 17, and 18.0 to 18.2: Node.js stops on the `parseArgs` import from `node:util` with its own error, before the check runs. That import came in Node.js 18.3 and 16.17.
+
+No file of the script uses syntax that Node.js 16.17 cannot parse.
 
 ```sh
 node skills/wrapped/scripts/build-profile.mjs
@@ -15,7 +22,7 @@ node skills/wrapped/scripts/build-profile.mjs --output profile.json
 - The script reads the Cowork transcripts of Claude Desktop in `~/Library/Application Support/Claude/local-agent-mode-sessions/` on macOS, and in `%APPDATA%\Claude\local-agent-mode-sessions\` on Windows. Claude Desktop has no Linux build. Each Cowork session, and the Dispatch agent in `agent/`, keeps a Claude Code config folder there. A person types the Dispatch prompts too, so they count. The script reads only the `.claude/projects/` transcripts of each one, with the Claude Code reader. It never reads `audit.jsonl`, which repeats the transcript, or any other file there.
 - The script reads `~/.codex/history.jsonl`, `~/.codex/sessions/` and `~/.codex/archived_sessions/`. The CLI, the IDE extension and the Codex app write there. Set `CODEX_HOME` to read another folder, as Codex does. It reads no other file in that folder.
 - `--claude-chat-export <folder>` and `--chatgpt-export <folder>` add the prompts of a chat data export. Each flag takes the folder of the unzipped export. The script reads only its `conversations.json`, or when that is missing, its numbered parts `conversations-000.json`, `conversations-001.json` and so on. It never reads `export_manifest.json`, `users.json`, the memories or any other file of the export. A folder with no conversations file stops the run with an error. "Chat exports" below gives the rules.
-- On a Node.js older than 22.15, the script skips the compressed Codex session files. It prints their count on stderr, and the rest of the run goes on.
+- On a Node.js older than 22.15, or on 23.0 to 23.7, the script skips the compressed Codex session files. It prints their count on stderr, and the rest of the run goes on.
 - The script prints the payload to stdout. `--output <path>` writes it to a file.
 - On a machine with no Claude Code and no Codex history, the script prints an error, exits with code 1 and writes no payload.
 - The script reads each file line by line, and a compressed file as a stream. It skips a line longer than 32 MiB, and the rest of a broken compressed file.
@@ -136,7 +143,7 @@ On the same machine, the Codex CLI history held 91 MB of session files and went 
 - Cache writes on a ChatGPT sign-in. Codex CLI writes `cache_write_input_tokens`, but the server reports it as 0 for ChatGPT accounts. Older versions of Codex CLI do not write the field at all. The script then reports 0 cache writes.
 - Prompts of `codex exec`, an SDK or another agent. A program wrote them, so they do not count. Their sessions and tokens count.
 - Commands and file changes in another record. The script reads the `item_completed` records of a command and a file change, as Codex CLI 0.163 to 0.169 write them. A version that writes its tool calls in another record gives no shell command and no edited file.
-- Compressed session files on a Node.js older than 22.15. That Node.js has no zstd reader.
+- Compressed session files on a Node.js older than 22.15, or on 23.0 to 23.7. That Node.js has no zstd reader.
 - Exact tokens of each response. Newer versions of Codex CLI also write a `token_usage_record` for each response. On the first machine we measured, the sum of those records was at most 1.3 % more than the last running total of a thread. The script reads only the running total, because each version of Codex CLI writes it.
 
 ## Pick the quotes

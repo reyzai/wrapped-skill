@@ -5,7 +5,7 @@ body:
   - type: markdown
     attributes:
       value: |
-        Do not paste your history, your prompts, a profile with quotes or `uploads.json`. They can hold private data and the upload token of your story.
+        Do not paste your history, your prompts, the profile JSON or `uploads.json`. They can hold private data and the upload token of your story.
         To delete or report a story, email the story link to privacy@reyz.ai.
   - type: textarea
     id: what

@@ -21,26 +21,26 @@ Reyz Wrapped is an agent skill. Your coding agent runs it on your machine. The s
 
 ## Get your Wrapped
 
-Install the skill:
+Install the skill in a terminal:
 
 ```sh
-npx skills add reyzai/wrapped-skill
+npx skills add reyzai/wrapped-skill -g
 ```
 
-The [skills CLI](https://github.com/vercel-labs/skills) installs it for Claude Code, Codex and the other agents that you pick. Add `-g` to install it for all your projects.
+The [skills CLI](https://github.com/vercel-labs/skills) installs it for Claude Code, Codex and the other agents that you pick. With `-g`, it goes to your home folder, so every project and the desktop apps find it: the Code tab of Claude Desktop and the Codex app. Without `-g`, only the current folder has it.
 
-Then ask your agent for your Wrapped. You can also start the skill by its name: `/wrapped` in Claude Code, `$wrapped` in Codex.
+Then ask your agent for your Wrapped, in the terminal or in the desktop app. You can also start the skill by its name: `/wrapped` in Claude Code, `$wrapped` in Codex.
 
 1. **Consent.** The agent shows what the skill reads and uploads, and waits for your answer.
 2. **Chat exports.** The agent asks for the zip file of a claude.ai or ChatGPT data export. This step is optional.
 3. **Quotes.** The script picks at most 20 candidate quotes from your Claude Code prompts, and masks them. The agent picks at most 10 of them. It skips each one with code, a name or anything private.
-4. **Upload.** The script counts your history and uploads the profile. Just before this run, the agent unzips each chat export into a temporary folder. It deletes that folder after the run.
+4. **Upload.** The script counts your history and uploads the profile. Just before this run, the agent unzips each chat export into a temporary folder. It deletes that folder after the last run, or at any stop before it.
 5. **Story.** The agent shows the link to your story. Run the skill again later to update the story at the same link.
 
 ### Requirements
 
 - Node.js 22.20 or newer for `npx skills add`. The skills CLI needs it.
-- Node.js 20 or newer to run the skill. Node.js 22.15 or newer also reads the compressed Codex session files. An older version skips them.
+- Node.js 20 or newer to run the skill. Node.js 22.15 or newer, but not 23.0 to 23.7, also reads the compressed Codex session files. Another version skips them.
 - Claude Code or Codex history on the machine. With no history from either one, the script uploads nothing. A chat export alone makes no story.
 - macOS, Linux or Windows. Claude Desktop has no Linux build, so the Cowork history comes from macOS and Windows only.
 
@@ -63,10 +63,13 @@ The script reads no other file of these folders or of the export. To get a data 
 
 - Your global git user name. The story shows it.
 - Counts for each agent, such as sessions, prompts, active days, prompts by hour and weekday, tokens and active hours.
+- For each agent, the first and the last day of its history.
 - Prompt counts for each chat export, with its first and last day.
+- The number of days with a prompt to any agent or chat app.
 - For each agent, the ten most used shell commands, edited file names and models, with their counts.
 - For Claude Code, the ten most used skills, slash commands and common words, with their counts.
-- For Claude Code, counts of "please", "thanks", swear words, stops, denied tool calls, "You're absolutely right" and apologies.
+- For Claude Code, counts of repeated prompts, "please", "thanks", swear words, stops, denied tool calls, "You're absolutely right" and apologies.
+- For Claude Code, the day with the most stops.
 - At most ten short quotes of your own Claude Code prompts, each at most 80 characters.
 
 The consent text in [`SKILL.md`](skills/wrapped/SKILL.md#1-ask-for-consent) is the full list, with each limit.
@@ -120,10 +123,10 @@ The [privacy notice](https://wrapped.reyz.ai/privacy) gives the full rules.
 Remove the skill:
 
 ```sh
-npx skills remove wrapped
+npx skills remove wrapped -g
 ```
 
-Add `-g` when you installed it with `-g`. Then delete the `reyz-wrapped` folder in your config folder:
+Leave out `-g` when you installed it without `-g`. Then delete the `reyz-wrapped` folder in your config folder:
 
 - macOS and Linux: `~/.config/reyz-wrapped`, or `$XDG_CONFIG_HOME/reyz-wrapped` when you set that variable.
 - Windows: `%APPDATA%\reyz-wrapped`.
@@ -147,6 +150,10 @@ The agent asks you for the permission that the sandbox blocked. After a yes, it 
 ### Does it count my use of the desktop apps?
 
 Yes. The Code tab and Cowork of Claude Desktop and the Codex app write history that the script reads. The script reads no local history of the claude.ai and ChatGPT chat apps, so give a data export for them.
+
+### Can I run it in Cowork?
+
+No. Cowork loads only the skills of your claude.ai account, not the skills folder on your machine. Run it in the Code tab of Claude Desktop. It counts your Cowork history there too.
 
 ## How it works
 

@@ -8,7 +8,7 @@ Bug reports and pull requests are welcome.
 - **A security problem:** do not open an issue. Read [SECURITY.md](SECURITY.md).
 - **A story to delete or report:** email the story link to [privacy@reyz.ai](mailto:privacy@reyz.ai). The [privacy notice](https://wrapped.reyz.ai/privacy) gives the rules.
 
-Never paste your history, your prompts, a profile with quotes or `uploads.json` in an issue. They can hold private data and the upload token of your story.
+Never paste your history, your prompts, the profile JSON or `uploads.json` in an issue. They can hold private data and the upload token of your story.
 
 ## Development setup
 

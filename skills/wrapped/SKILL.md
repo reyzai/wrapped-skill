@@ -115,12 +115,13 @@ The sample comes from the Claude Code prompt history only. The script prints at 
 
 Pick by number only. Never rewrite, shorten or join a candidate.
 
-- Pick at most 5 repeated prompts and at most 5 frustrated prompts.
+- Pick at most 5 repeated prompts and at most 5 frustrated prompts. Pick from both kinds.
+- A frustrated prompt is the developer's own anger. A swear word, capital letters or "!!" are what make it one, so pick it as it is.
 - Skip a candidate that holds code or a command.
 - Skip a candidate that names a person, a place, a company, a product, a project or an address.
 - Skip a candidate that holds anything private.
-- Skip a candidate that you are not sure about.
-- You may pick none.
+- Skip a candidate when you cannot tell whether it holds code, a name or private data.
+- Pick none of a kind only when no candidate of that kind passes these rules.
 
 ## 5. Make and upload the profile
 

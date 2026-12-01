@@ -92,8 +92,9 @@ const TRANSCRIPT_EXTENSION = '.jsonl';
 // with the fewest uses.
 const MAX_DISTINCT_PROMPTS = 100_000;
 
-// The Codex reader keeps the ids of the MCP tool calls over every rollout. Past this bound, a new id
-// evicts the oldest one. A fork copy of an evicted call counts again.
+// The Codex reader keeps the ids of the MCP tool calls over every rollout in a set. A set keeps the order
+// of insertion, so past this bound a new id drops the first one. A fork copy of a dropped call counts
+// again.
 const MAX_MCP_TOOL_CALL_IDS = 100_000;
 
 // Claude Code writes the slash command that the developer typed in this tag, and its arguments in
@@ -1399,6 +1400,10 @@ async function readRolloutAndCountPrompts(rollout, tallies) {
       forkToolCalls.countMcpToolCall(mcpToolCall.server, mcpToolCall.tool);
     }
 
+    if (isNewMcpToolCall && mcpToolCallIds.size >= MAX_MCP_TOOL_CALL_IDS) {
+      mcpToolCallIds.delete(mcpToolCallIds.values().next().value);
+    }
+
     if (isNewMcpToolCall) {
       mcpToolCallIds.add(mcpToolCall.id);
     }
@@ -1523,7 +1528,7 @@ async function readCodex(codexHome, person) {
   const stops = new StopCounter();
   const agentPhrases = new AgentPhraseCounter();
   // A fork copies the MCP tool calls of its parent into its own rollout with the same ids.
-  const mcpToolCallIds = new BoundedCounter(MAX_MCP_TOOL_CALL_IDS);
+  const mcpToolCallIds = new Set();
   const rollouts = await readRolloutsAndCountPrompts(codexHome, {
     agentPhrases,
     mcpToolCallIds,

@@ -163,7 +163,8 @@ const TURKISH_LETTER_PATTERN = new RegExp(
   'gu',
 );
 
-// Many people type Turkish with no Turkish letters, as `cok` for `çok`.
+// Many people type Turkish with no Turkish letters, as `cok` for `çok`. The fold covers every language
+// on purpose: the key is the whole prompt, and the agent's `--group` joins or keeps spellings by meaning.
 function toAscii(text) {
   return text.replaceAll(
     TURKISH_LETTER_PATTERN,
@@ -181,10 +182,15 @@ const LETTER_RUN_PATTERN = /(\p{L})\1{2,}/gu;
 // `okkkk` are one prompt. The hash keeps 44 characters for each prompt, so a long prompt costs no
 // more memory than a short one.
 export function hashPrompt(prompt) {
-  const key = toAscii(foldCase(collapseWhitespace(prompt)))
+  const folded = toAscii(foldCase(collapseWhitespace(prompt)));
+
+  const key = folded
     .replaceAll(PROMPT_EDGE_PUNCTUATION_PATTERN, '')
     .trim()
     .replaceAll(LETTER_RUN_PATTERN, '$1');
 
-  return createHash('sha256').update(key).digest('base64');
+  // A prompt of punctuation only, such as `?` or `!!!`, keeps its punctuation, so two of them differ.
+  return createHash('sha256')
+    .update(key === '' ? folded : key)
+    .digest('base64');
 }

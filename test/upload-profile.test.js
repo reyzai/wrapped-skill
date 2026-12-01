@@ -280,6 +280,23 @@ test('a group sums the uses of the prompts that mean the same and shows the most
   });
 });
 
+test('a group of one short prompt typed once stays out of the repeated quotes', async (context) => {
+  const newerPrompts = Array.from({ length: 10 }, (_, index) => `why is test ${index} red`);
+  const machine = await createMachineWithPrompts(context, ['ok go', ...newerPrompts]);
+  const site = await startSite(context, [201]);
+
+  const stdout = await sampleQuotes(machine);
+
+  await assert.rejects(upload(machine, site, ['--group', '11', '--pick', '11']), (error) => {
+    assert.match(error.stderr, /Quote 11 is typed once/u);
+
+    return true;
+  });
+
+  assert.match(stdout, /Short prompts typed once:\n11\. ok go\n/u);
+  assert.equal(site.requests.length, 0);
+});
+
 test('a group number that the new sample lacks adds no uses', async (context) => {
   const machine = await createMachineWithPrompts(context, ['ok', 'ok', 'ok']);
   const site = await startSite(context, [201]);

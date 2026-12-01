@@ -22,7 +22,7 @@ const MAX_SPELLINGS_PER_PROMPT = 20;
 
 // The newest prompts stay apart from the pool. Many of them can be repeats, so the list keeps more
 // than the sample shows.
-const MAX_NEWEST_PROMPTS = 1000;
+export const MAX_NEWEST_PROMPTS = 1000;
 
 export class PickError extends Error {}
 
@@ -32,20 +32,22 @@ function compareNewestFirst(left, right) {
 
 // The pool evicts a prompt typed once first, so the newest prompts keep a list of their own. The
 // history comes oldest first, and Claude Code before Codex, so the list sorts each prompt by its time.
-class NewestPrompts {
+export class NewestPrompts {
   // Oldest first.
   #uses = [];
   #useByKey = new Map();
 
+  // A key keeps its newest use. A full list takes a new key only when it is newer than the oldest
+  // entry, and then drops that entry.
   add(use) {
     const kept = this.#useByKey.get(use.key);
-    const isFull = this.#uses.length >= MAX_NEWEST_PROMPTS;
+    const isFull = kept === undefined && this.#uses.length >= MAX_NEWEST_PROMPTS;
 
     if (kept !== undefined && compareNewestFirst(use, kept) > 0) {
       return;
     }
 
-    if (kept === undefined && isFull && compareNewestFirst(use, this.#uses[0]) > 0) {
+    if (isFull && compareNewestFirst(use, this.#uses[0]) > 0) {
       return;
     }
 
@@ -53,14 +55,14 @@ class NewestPrompts {
       this.#uses.splice(this.#uses.indexOf(kept), 1);
     }
 
+    if (isFull) {
+      this.#useByKey.delete(this.#uses.shift().key);
+    }
+
     const index = this.#uses.findLastIndex((older) => compareNewestFirst(use, older) < 0) + 1;
 
     this.#uses.splice(index, 0, use);
     this.#useByKey.set(use.key, use);
-
-    if (this.#uses.length > MAX_NEWEST_PROMPTS) {
-      this.#useByKey.delete(this.#uses.shift().key);
-    }
   }
 
   listNewestFirst() {

@@ -348,6 +348,16 @@ test('counts a prompt in another case, spacing, end punctuation, letter run or A
   assert.equal(profile.repeatedPrompts, 5);
 });
 
+test('counts two prompts of different punctuation only as two prompts', async (context) => {
+  const claudeConfigDir = await createTempDir(context);
+
+  await writePromptHistory(claudeConfigDir, ['?', '!!!', '...']);
+
+  const profile = await buildProfile(claudeConfigDir);
+
+  assert.equal(profile.repeatedPrompts, 0);
+});
+
 test('ranks the words the developer typed most often, with a tie in word order', async () => {
   const profile = await buildProfile(`${FIXTURES}words`);
 

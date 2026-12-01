@@ -84,7 +84,7 @@ Ask the developer this, translated as in step 1:
 The script is in the `scripts` folder next to this `SKILL.md`. Use the absolute path of the folder that holds this `SKILL.md` in place of `<this skill folder>`.
 
 - The script needs Node.js 20 or newer. When `node --version` shows an older version, tell the developer and stop.
-- Compressed Codex sessions need Node.js 22.15 or newer. On an older Node.js, the script skips them.
+- Compressed Codex sessions need Node.js 22.15 or newer, but not 23.0 to 23.7. On another Node.js, the script skips them.
 - The script reads the history folders and writes to `reyz-wrapped` in the user config folder. In step 5 it also connects to wrapped.reyz.ai.
 - When a sandbox blocks a read, a write or the network, ask the developer for that permission. After a yes, run the same command once more.
 

@@ -1,0 +1,16 @@
+name: Feature request
+description: Suggest a new source, a new number or another change.
+labels: [enhancement]
+body:
+  - type: textarea
+    id: problem
+    attributes:
+      label: What do you want the skill to do?
+      description: The source, the number or the change, in your own words. Say why it helps your story.
+    validations:
+      required: true
+  - type: textarea
+    id: privacy
+    attributes:
+      label: What would it upload?
+      description: Each new item that would leave the machine, such as a count or a name.

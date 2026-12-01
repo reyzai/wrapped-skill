@@ -1,0 +1,50 @@
+name: Bug report
+description: The skill or the script fails, or a number looks wrong.
+labels: [bug]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Do not paste your history, your prompts, the profile JSON or `uploads.json`. They can hold private data and the upload token of your story.
+        To delete or report a story, email the story link to privacy@reyz.ai.
+  - type: textarea
+    id: what
+    attributes:
+      label: What happened?
+      description: What you did, what you expected, and what happened instead.
+    validations:
+      required: true
+  - type: textarea
+    id: error
+    attributes:
+      label: Error line
+      description: The line that the script printed, as written. Leave it empty when there was none.
+      render: text
+  - type: dropdown
+    id: agent
+    attributes:
+      label: Agent
+      description: The agent that ran the skill.
+      options: [Claude Code, Codex, Other]
+    validations:
+      required: true
+  - type: dropdown
+    id: platform
+    attributes:
+      label: Platform
+      options: [macOS, Linux, Windows]
+    validations:
+      required: true
+  - type: input
+    id: node
+    attributes:
+      label: Node.js version
+      description: The output of `node --version`.
+      placeholder: v24.14.0
+    validations:
+      required: true
+  - type: input
+    id: skill
+    attributes:
+      label: Skill version
+      description: The release or the commit of the skill, when you know it.

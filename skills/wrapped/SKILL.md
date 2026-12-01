@@ -23,7 +23,7 @@ Steps 1 and 2 each end on a choice question: a short question with fixed options
 - Show the text that comes before the question as a message first. Then ask the question.
 - When you have a tool that shows the developer options to click, such as `AskUserQuestion` in Claude Code, ask with it. Put the recommended option first.
 - Without such a tool, ask in text and list the options as a numbered list. Take a number or the words of an option as the answer.
-- Translate the question and each option label. Keep the question self-contained, because the tool can cover the text above it.
+- Translate the question, each option label and each option description. Keep the question and the options self-contained, because the tool can cover the text above it.
 
 ## 1. Ask for consent
 
@@ -69,10 +69,13 @@ Run no command and read no file before the developer answers. Show this text as 
 >
 > We delete your story 12 months after your last upload, or sooner when you ask. Read what we store and how to ask for deletion: https://wrapped.reyz.ai/privacy
 
-Then ask this choice question, and wait for the answer:
+Then ask this choice question:
 
-- Question: "Do you want Reyz Wrapped to read and upload what the list above names?"
-- Options: "Yes, go on" and "No".
+- Question: "Do you agree that Reyz Wrapped reads your Claude and Codex history on this machine and uploads the counts, names and quotes that the consent text lists?"
+- Option "Yes, go on", with the description: "The script reads your history here and uploads only the listed counts, names and at most 10 quotes. Anyone with the story link can see the story. Details: https://wrapped.reyz.ai/privacy"
+- Option "No", with the description: "Nothing is read and nothing is uploaded."
+
+Wait for the answer. Then:
 
 - Go on only when the developer picks "Yes, go on", or answers with a clear yes in any language.
 - For any other answer, say that nothing was read and nothing uploaded. Then stop.
@@ -88,7 +91,10 @@ Then ask this choice question:
 - Question: "Do you have a claude.ai or ChatGPT export zip file now?"
 - Options: "Go on without it (recommended)" and "I have the zip file".
 
-- When the developer picks "I have the zip file", ask for the path of each zip file. An answer that is already a path counts as one.
+Then:
+
+- When the answer holds one or more paths, take each one as the path of a zip file.
+- When the developer picks "I have the zip file", or says yes with no path, ask for the path of each zip file.
 - For any other answer, or when the export has not come yet, go on to step 3 without it.
 - The developer can give a claude.ai manifest: a JSON file with a `data_files` list of download links. Do not open its links. They work only in the developer's signed-in browser, and a link can stop after one use. Ask the developer to download each file of the `conversations` category, and to send the path of each zip file.
 - Keep the path of each zip file. Do not unzip it yet. Step 5 unzips it just before the run that reads it.
@@ -116,8 +122,9 @@ The sample comes from the Claude Code prompt history only. The script prints at 
 Pick by number only. Never rewrite, shorten or join a candidate.
 
 - Pick at most 5 repeated prompts and at most 5 frustrated prompts. Pick from both kinds.
-- A frustrated prompt is the developer's own anger. A swear word, capital letters or "!!" are what make it one, so pick it as it is.
+- A swear word, a prompt in capitals or a run of "!" or "?" is what makes a prompt frustrated. It is no reason to skip one. The skip rules below still apply.
 - Skip a candidate that holds code or a command.
+- Skip a candidate with a slur, or with an insult aimed at a group of people.
 - Skip a candidate that names a person, a place, a company, a product, a project or an address.
 - Skip a candidate that holds anything private.
 - Skip a candidate when you cannot tell whether it holds code, a name or private data.
@@ -164,7 +171,7 @@ node <this skill folder>/scripts/build-profile.mjs --upload --pick 2,5,11 --chat
 ## 6. Show the result
 
 - When the script succeeds, show the story link and the owner name from its two output lines. Keep the link and the name as written, and translate the labels.
-- When the run had no chat export, add this note, translated:
+- When the script succeeds and the run had no chat export, add this note, translated:
 
   > To add your chats too, ask the app for a data export. In claude.ai: Settings > Privacy > Export data, and download only the `conversations` files. In ChatGPT: Settings > Data controls > Export data. When the email comes, run the skill again. The same story updates.
 

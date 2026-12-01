@@ -1,14 +1,10 @@
 import assert from 'node:assert/strict';
-import { execFile } from 'node:child_process';
 import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
-import { promisify } from 'node:util';
 
-const SCRIPT = new URL('../skills/wrapped/scripts/build-profile.mjs', import.meta.url).pathname;
-
-const runScript = promisify(execFile);
+import { runScript, SCRIPT } from './harness.js';
 
 // A sample of a few lines takes well under a second. A slow regex takes minutes.
 const SAMPLE_TIMEOUT_MS = 5000;

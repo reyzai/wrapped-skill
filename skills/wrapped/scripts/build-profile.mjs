@@ -1,18 +1,12 @@
 import { execFile } from 'node:child_process';
 import { realpathSync } from 'node:fs';
-import { chmod, mkdir, readdir, readFile, rename, rm, stat, writeFile } from 'node:fs/promises';
+import { chmod, mkdir, readFile, rename, rm, writeFile } from 'node:fs/promises';
 import { homedir } from 'node:os';
 import { basename, dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { parseArgs, promisify } from 'node:util';
 
-import {
-  ChatExportError,
-  MAX_CONVERSATION_BYTES,
-  readConversationsAndCountPrompts,
-  toChatGptUserMessages,
-  toClaudeChatUserMessages,
-} from './chat-exports.mjs';
+import { CHAT_APPS, ChatExport, ChatExportError } from './chat-exports.mjs';
 import { FILE_NAME_PATTERN, toFileName } from './file-names.mjs';
 import {
   CAN_READ_ZSTD,
@@ -20,10 +14,10 @@ import {
   hashPrompt,
   isPrompt,
   isUsableTime,
+  listEntries,
   MS_PER_SECOND,
   parseRecord,
   readLines,
-  SKIPPED_READ_ERRORS,
   ZSTD_EXTENSION,
 } from './history.mjs';
 import { hasAbsolutelyRight, hasApology, hasPlease, hasSwearWord, hasThanks } from './phrases.mjs';
@@ -101,11 +95,9 @@ const TYPED_COMMAND_ARGS_PATTERN = /<command-args>([\s\S]*?)<\/command-args>/u;
 // a bash mode command or a task notification.
 const INJECTED_TAGS_PATTERN = /^(?:\s*<([\w-]+)[^>]*>[\s\S]*?<\/\1>)+/u;
 
-// A program wrote the prompts of a programmatic session, so its session and tokens count and its
-// prompts do not. Claude Code marks one that the Agent SDK or print mode (`claude -p`) started with
-// an `sdk-` entry point. A Codex app-server client names its own originator and writes the source
-// `vscode`, so only the originator marks one that `codex exec`, an SDK, the MCP server or another
-// agent, such as Claude Code, started.
+// A program wrote the prompts of a programmatic session. So its session and its tokens count, and
+// its prompts do not. Every Codex app-server client writes the same source, so only the originator
+// marks a programmatic Codex session.
 const PROGRAMMATIC_ENTRYPOINT_PREFIX = 'sdk-';
 const PROGRAMMATIC_ORIGINATOR_PATTERN =
   /^(?:codex_exec|codex_mcp_server|codex_sdk_\w+|codex-app-server-sdk|Claude Code)$/u;
@@ -332,6 +324,15 @@ class PromptTally {
     this.#promptsWithSwearWord += Number(hasSwearWord(text));
   }
 
+  // A transcript or an export can give no typed text, or a time with no valid day.
+  addTypedPrompt(typedPrompt, time) {
+    if (typedPrompt === undefined || typedPrompt.trim() === '' || !isUsableTime(time)) {
+      return;
+    }
+
+    this.add(typedPrompt, time);
+  }
+
   addHistorySessionId(sessionId) {
     if (typeof sessionId === 'string') {
       this.#historySessionIds.add(sessionId);
@@ -394,40 +395,6 @@ function toUploadedModelName(model) {
   }
 
   return MODEL_VENDOR_PATTERN.test(model) ? model : OTHER_MODELS;
-}
-
-// A synced history can link a transcript or a folder. The entry then takes the type of its target.
-// A broken link is neither a file nor a folder, so the walk skips it.
-async function followLink(directory, entry) {
-  if (!entry.isSymbolicLink()) {
-    return entry;
-  }
-
-  try {
-    const target = await stat(join(directory, entry.name));
-
-    return {
-      isDirectory: () => target.isDirectory(),
-      isFile: () => target.isFile(),
-      name: entry.name,
-    };
-  } catch {
-    return entry;
-  }
-}
-
-async function listEntries(directory) {
-  try {
-    const entries = await readdir(directory, { withFileTypes: true });
-
-    return await Promise.all(entries.map((entry) => followLink(directory, entry)));
-  } catch (error) {
-    if (SKIPPED_READ_ERRORS.has(error.code)) {
-      return [];
-    }
-
-    throw error;
-  }
 }
 
 async function readClaudePromptHistory(claudeConfigDir) {
@@ -776,14 +743,8 @@ function toTypedCommand(record) {
   return isTyped ? TYPED_COMMAND_PATTERN.exec(toText(record.message))?.[1] : undefined;
 }
 
-function toTypedText(text) {
-  const typedText = text.replace(INJECTED_TAGS_PATTERN, '').trim();
-
-  if (typedText === '') {
-    return undefined;
-  }
-
-  return typedText;
+function stripInjectedTags(text) {
+  return text.replace(INJECTED_TAGS_PATTERN, '').trim();
 }
 
 // A typed prompt of the main thread, as `history.jsonl` would show it. A slash command keeps its
@@ -808,7 +769,7 @@ function toTypedPrompt(record) {
     return undefined;
   }
 
-  return toTypedText(text);
+  return stripInjectedTags(text);
 }
 
 function isSkillText(record) {
@@ -846,7 +807,7 @@ async function readSessionAndCountPrompts(sessionId, transcripts, promptTally) {
   const activity = new SessionActivity();
   const stops = new StopCounter();
   const agentPhrases = new AgentPhraseCounter();
-  const countsPrompts = !promptTally.hasHistorySessionId(sessionId);
+  const isPromptSource = !promptTally.hasHistorySessionId(sessionId);
 
   for (const transcript of transcripts) {
     let previousCommand;
@@ -854,14 +815,11 @@ async function readSessionAndCountPrompts(sessionId, transcripts, promptTally) {
     for await (const line of readLines(transcript)) {
       const record = parseRecord(line);
       const time = Date.parse(record?.timestamp);
-      const typedPrompt = countsPrompts ? toTypedPrompt(record) : undefined;
+      const typedPrompt = isPromptSource ? toTypedPrompt(record) : undefined;
 
       range.include(time);
       activity.include(time);
-
-      if (typedPrompt !== undefined && isUsableTime(time)) {
-        promptTally.add(typedPrompt, time);
-      }
+      promptTally.addTypedPrompt(typedPrompt, time);
 
       // A typed skill writes its command record and then its text record. The text record of a
       // Skill tool call comes after the tool result instead, so the agent's own skills never count.
@@ -960,9 +918,12 @@ async function listSubfolders(directory) {
   return entries.filter((entry) => entry.isDirectory()).map((entry) => join(directory, entry.name));
 }
 
-// Claude Desktop runs each Cowork session, and the agent that starts them, in its own Claude Code
-// config folder. The `audit.jsonl` beside that folder repeats the transcript, so the walk skips it.
-async function* listCoworkProjectsDirs(coworkSessionsDir) {
+// Claude Desktop runs each Cowork session, and its Dispatch agent in `agent/`, in its own Claude Code
+// config folder. A person types the Dispatch prompts too. The `audit.jsonl` beside that folder
+// repeats the transcript, so the walk skips it.
+async function listCoworkProjectsDirs(coworkSessionsDir) {
+  const projectsDirs = [];
+
   for (const accountDir of await listSubfolders(coworkSessionsDir)) {
     for (const orgDir of await listSubfolders(accountDir)) {
       const sessionDirs = [
@@ -972,16 +933,13 @@ async function* listCoworkProjectsDirs(coworkSessionsDir) {
 
       for (const sessionDir of sessionDirs) {
         if (basename(sessionDir).startsWith('local_')) {
-          yield join(sessionDir, '.claude', 'projects');
+          projectsDirs.push(join(sessionDir, '.claude', 'projects'));
         }
       }
     }
   }
-}
 
-async function* listProjectsDirs(claudeConfigDir, coworkSessionsDir) {
-  yield join(claudeConfigDir, 'projects');
-  yield* listCoworkProjectsDirs(coworkSessionsDir);
+  return projectsDirs;
 }
 
 async function readTranscriptsAndCountPrompts(projectsDirs, promptTally) {
@@ -992,7 +950,7 @@ async function readTranscriptsAndCountPrompts(projectsDirs, promptTally) {
   const stops = new StopCounter();
   const agentPhrases = new AgentPhraseCounter();
 
-  for await (const projectsDir of projectsDirs) {
+  for (const projectsDir of projectsDirs) {
     for (const projectDir of await listSubfolders(projectsDir)) {
       for (const [sessionId, transcripts] of await listSessionTranscripts(projectDir)) {
         const session = await readSessionAndCountPrompts(sessionId, transcripts, promptTally);
@@ -1020,7 +978,11 @@ function selectCommands(slashCommands, { knownSkillNames, typedCommandNames }) {
 
 async function readClaudeCode(claudeConfigDir, coworkSessionsDir) {
   const { promptTally, slashCommands } = await readClaudePromptHistory(claudeConfigDir);
-  const projectsDirs = listProjectsDirs(claudeConfigDir, coworkSessionsDir);
+  const projectsDirs = [
+    join(claudeConfigDir, 'projects'),
+    ...(await listCoworkProjectsDirs(coworkSessionsDir)),
+  ];
+
   const transcripts = await readTranscriptsAndCountPrompts(projectsDirs, promptTally);
 
   const commands = selectCommands(slashCommands, {
@@ -1166,7 +1128,7 @@ function toCodexTypedPrompt(record) {
     return undefined;
   }
 
-  return toTypedText(message);
+  return stripInjectedTags(message);
 }
 
 // Each thread has its own rollout file. A fork copies the records of its parent first, and a
@@ -1181,7 +1143,7 @@ async function readRolloutAndCountPrompts(rollout, promptTally) {
   let activity = new SessionActivity();
   let threadMeta;
   let hasForkEnd = false;
-  let countsPrompts = false;
+  let isPromptSource = false;
   let model;
 
   for await (const line of readLines(rollout)) {
@@ -1195,7 +1157,7 @@ async function readRolloutAndCountPrompts(rollout, promptTally) {
     if (record?.type === 'session_meta' && threadMeta === undefined) {
       threadMeta = payload;
 
-      countsPrompts =
+      isPromptSource =
         isRootThread(threadMeta) &&
         !PROGRAMMATIC_ORIGINATOR_PATTERN.test(threadMeta?.originator) &&
         !promptTally.hasHistorySessionId(threadMeta?.id);
@@ -1215,11 +1177,9 @@ async function readRolloutAndCountPrompts(rollout, promptTally) {
     activity.include(time);
 
     const isOwnRecord = threadMeta?.forked_from_id === undefined || hasForkEnd;
-    const typedPrompt = countsPrompts && isOwnRecord ? toCodexTypedPrompt(record) : undefined;
+    const typedPrompt = isPromptSource && isOwnRecord ? toCodexTypedPrompt(record) : undefined;
 
-    if (typedPrompt !== undefined && isUsableTime(time)) {
-      promptTally.add(typedPrompt, time);
-    }
+    promptTally.addTypedPrompt(typedPrompt, time);
 
     if (record?.type === 'turn_context') {
       model = payload?.model;
@@ -1348,40 +1308,32 @@ async function readCodex(codexHome) {
 
 class NoHistoryError extends Error {}
 
-function hasHistory(block) {
+function hasAgentHistory(block) {
   return block.promptHistoryPeriod !== null || block.transcriptPeriod !== null;
 }
 
-async function readChatExport(exportDir, toUserMessages) {
+async function readChatExport(chatApp, exportDir) {
   const promptTally = new PromptTally();
+  const chatExport = new ChatExport(chatApp, exportDir);
 
-  const skippedConversationCount =
-    exportDir === undefined
-      ? 0
-      : await readConversationsAndCountPrompts(exportDir, toUserMessages, promptTally);
-
-  return { block: promptTally.toBlockFields(), promptTally, skippedConversationCount };
-}
-
-function warnOfSkippedConversations(appName, skippedConversationCount) {
-  if (skippedConversationCount > 0) {
-    process.stderr.write(
-      `Skipped ${appName} conversations over ${MAX_CONVERSATION_BYTES / (1024 * 1024)} MiB: ${skippedConversationCount}.\n`,
-    );
+  for await (const { text, time } of chatExport.readUserMessages()) {
+    promptTally.addTypedPrompt(text, time);
   }
+
+  return {
+    block: promptTally.toBlockFields(),
+    key: chatApp.key,
+    promptTally,
+    skipWarnings: chatExport.toSkipWarnings(),
+  };
 }
 
-async function buildProfile({
-  chatGptExportDir,
-  claudeChatExportDir,
-  claudeConfigDir,
-  codexHome,
-  coworkSessionsDir,
-}) {
+async function buildProfile({ chatExportDirs, claudeConfigDir, codexHome, coworkSessionsDir }) {
   const claudeCode = await readClaudeCode(claudeConfigDir, coworkSessionsDir);
   const codex = await readCodex(codexHome);
-  const hasClaudeCode = hasHistory(claudeCode.block);
-  const hasCodex = hasHistory(codex.block);
+  const hasClaudeCode = hasAgentHistory(claudeCode.block);
+  const hasCodex = hasAgentHistory(codex.block);
+  const chats = [];
 
   if (codex.skippedRolloutCount > 0) {
     process.stderr.write(
@@ -1395,24 +1347,27 @@ async function buildProfile({
     );
   }
 
-  const claudeChat = await readChatExport(claudeChatExportDir, toClaudeChatUserMessages);
-  const chatGpt = await readChatExport(chatGptExportDir, toChatGptUserMessages);
+  for (const [chatApp, exportDir] of chatExportDirs) {
+    const chat = await readChatExport(chatApp, exportDir);
 
-  warnOfSkippedConversations('claude.ai', claudeChat.skippedConversationCount);
-  warnOfSkippedConversations('ChatGPT', chatGpt.skippedConversationCount);
+    process.stderr.write(chat.skipWarnings.map((warning) => `${warning}\n`).join(''));
+    chats.push(chat);
+  }
 
   return {
     schemaVersion: SCHEMA_VERSION,
     activeDays: PromptTally.countActiveDays([
       claudeCode.promptTally,
       codex.promptTally,
-      claudeChat.promptTally,
-      chatGpt.promptTally,
+      ...chats.map((chat) => chat.promptTally),
     ]),
     ...(hasClaudeCode && { claudeCode: claudeCode.block }),
     ...(hasCodex && { codex: codex.block }),
-    ...(claudeChat.block.promptHistoryPeriod !== null && { claudeChat: claudeChat.block }),
-    ...(chatGpt.block.promptHistoryPeriod !== null && { chatGpt: chatGpt.block }),
+    ...Object.fromEntries(
+      chats
+        .filter((chat) => chat.block.promptHistoryPeriod !== null)
+        .map((chat) => [chat.key, chat.block]),
+    ),
   };
 }
 
@@ -1769,8 +1724,7 @@ async function uploadProfile(historyDirs, pick) {
 async function runRequestedMode() {
   const { values: options } = parseArgs({
     options: {
-      'chatgpt-export': { type: 'string' },
-      'claude-chat-export': { type: 'string' },
+      ...Object.fromEntries(CHAT_APPS.map((chatApp) => [chatApp.flag, { type: 'string' }])),
       output: { type: 'string' },
       pick: { type: 'string' },
       sample: { type: 'boolean' },
@@ -1779,8 +1733,9 @@ async function runRequestedMode() {
   });
 
   const historyDirs = {
-    chatGptExportDir: options['chatgpt-export'],
-    claudeChatExportDir: options['claude-chat-export'],
+    chatExportDirs: CHAT_APPS.filter((chatApp) => options[chatApp.flag] !== undefined).map(
+      (chatApp) => [chatApp, options[chatApp.flag]],
+    ),
     claudeConfigDir: process.env.CLAUDE_CONFIG_DIR || join(homedir(), '.claude'),
     codexHome: process.env.CODEX_HOME || join(homedir(), '.codex'),
     coworkSessionsDir: getCoworkSessionsDir(),

@@ -1,7 +1,4 @@
-import Ajv2020 from 'ajv/dist/2020.js';
-import addFormats from 'ajv-formats';
 import assert from 'node:assert/strict';
-import { readFile } from 'node:fs/promises';
 import { test } from 'node:test';
 
 import {
@@ -27,11 +24,7 @@ import {
   WORD_PATTERN,
 } from '../skills/wrapped/scripts/top-words.mjs';
 
-const SCHEMA = JSON.parse(
-  await readFile(new URL('../schema/profile.schema.json', import.meta.url)),
-);
-
-const validate = addFormats(new Ajv2020({ strict: true })).compile(SCHEMA);
+import { SCHEMA, validateProfile } from './harness.js';
 
 const PROFILE = {
   activeDays: 3,
@@ -161,13 +154,16 @@ function withSkillName(name) {
 }
 
 test('accepts a complete profile', () => {
-  assert.ok(validate(PROFILE), JSON.stringify(validate.errors));
+  assert.ok(validateProfile(PROFILE), JSON.stringify(validateProfile.errors));
 });
 
 test('accepts a 1.7.0 profile with no chat blocks', () => {
   const { chatGpt: _chatGpt, claudeChat: _claudeChat, ...profile } = PROFILE;
 
-  assert.ok(validate({ ...profile, schemaVersion: '1.7.0' }), JSON.stringify(validate.errors));
+  assert.ok(
+    validateProfile({ ...profile, schemaVersion: '1.7.0' }),
+    JSON.stringify(validateProfile.errors),
+  );
 });
 
 test('refuses tokens, sessions or words in a chat block', () => {
@@ -180,7 +176,7 @@ test('refuses tokens, sessions or words in a chat block', () => {
   for (const [field, value] of Object.entries(agentFields)) {
     const chatGpt = { ...PROFILE.chatGpt, [field]: value };
 
-    assert.equal(validate({ ...PROFILE, chatGpt }), false, field);
+    assert.equal(validateProfile({ ...PROFILE, chatGpt }), false, field);
   }
 });
 
@@ -189,8 +185,8 @@ test('accepts a 1.6.0 profile with no weekday counts', () => {
   const codex = withoutFields(PROFILE.codex, FIELDS_ADDED_IN_1_7_0);
 
   assert.ok(
-    validate({ ...PROFILE, claudeCode, codex, schemaVersion: '1.6.0' }),
-    JSON.stringify(validate.errors),
+    validateProfile({ ...PROFILE, claudeCode, codex, schemaVersion: '1.6.0' }),
+    JSON.stringify(validateProfile.errors),
   );
 });
 
@@ -205,7 +201,7 @@ test('refuses weekday counts that are not seven counts', () => {
   for (const promptsByWeekday of values) {
     const codex = { ...PROFILE.codex, promptsByWeekday };
 
-    assert.equal(validate({ ...PROFILE, codex }), false, JSON.stringify(promptsByWeekday));
+    assert.equal(validateProfile({ ...PROFILE, codex }), false, JSON.stringify(promptsByWeekday));
   }
 });
 
@@ -214,8 +210,8 @@ test('accepts a 1.4.0 profile with no shell commands and no edited files', () =>
   const codex = withoutFields(PROFILE.codex, FIELDS_ADDED_IN_1_5_0);
 
   assert.ok(
-    validate({ ...PROFILE, claudeCode, codex, schemaVersion: '1.4.0' }),
-    JSON.stringify(validate.errors),
+    validateProfile({ ...PROFILE, claudeCode, codex, schemaVersion: '1.4.0' }),
+    JSON.stringify(validateProfile.errors),
   );
 });
 
@@ -235,13 +231,13 @@ test('refuses a shell command name with a path, an argument, a value or a third 
   ];
 
   for (const name of names) {
-    assert.equal(validate(withShellCommandName(name)), false, name);
+    assert.equal(validateProfile(withShellCommandName(name)), false, name);
   }
 });
 
 test('refuses an edited file name with a folder, a leading dot or a space', () => {
   for (const name of ['src/cart.ts', String.raw`src\cart.ts`, '.env', 'acme plan.md', '']) {
-    assert.equal(validate(withEditedFileName(name)), false, name);
+    assert.equal(validateProfile(withEditedFileName(name)), false, name);
   }
 });
 
@@ -271,13 +267,13 @@ test('refuses an edited file name that looks like a key or a secrets file, in an
   ];
 
   for (const name of names) {
-    assert.equal(validate(withEditedFileName(name)), false, name);
+    assert.equal(validateProfile(withEditedFileName(name)), false, name);
   }
 });
 
 test('accepts an edited file name with a secret word inside another word', () => {
   for (const name of ['tokenizer.ts', 'keyboard.tsx', 'environment.ts', 'story-player.tsx']) {
-    assert.ok(validate(withEditedFileName(name)), name);
+    assert.ok(validateProfile(withEditedFileName(name)), name);
   }
 });
 
@@ -290,10 +286,13 @@ test('refuses more shell commands or edited files than the cap', () => {
   const ranking = { distinctNames: top.length, top, uses: top.length };
 
   assert.equal(
-    validate({ ...PROFILE, codex: { ...PROFILE.codex, shellCommands: ranking } }),
+    validateProfile({ ...PROFILE, codex: { ...PROFILE.codex, shellCommands: ranking } }),
     false,
   );
-  assert.equal(validate({ ...PROFILE, codex: { ...PROFILE.codex, editedFiles: ranking } }), false);
+  assert.equal(
+    validateProfile({ ...PROFILE, codex: { ...PROFILE.codex, editedFiles: ranking } }),
+    false,
+  );
 });
 
 test('accepts a 1.3.0 profile with no top words and no active hours', () => {
@@ -305,8 +304,8 @@ test('accepts a 1.3.0 profile with no top words and no active hours', () => {
   const codex = withoutFields(PROFILE.codex, [...FIELDS_ADDED_IN_1_4_0, ...FIELDS_ADDED_IN_1_5_0]);
 
   assert.ok(
-    validate({ ...PROFILE, claudeCode, codex, schemaVersion: '1.3.0' }),
-    JSON.stringify(validate.errors),
+    validateProfile({ ...PROFILE, claudeCode, codex, schemaVersion: '1.3.0' }),
+    JSON.stringify(validateProfile.errors),
   );
 });
 
@@ -321,38 +320,38 @@ test('refuses active hours below zero or over the cap', () => {
   for (const [field, hours] of values) {
     const codex = { ...PROFILE.codex, [field]: hours };
 
-    assert.equal(validate({ ...PROFILE, codex }), false, `${field}: ${hours}`);
+    assert.equal(validateProfile({ ...PROFILE, codex }), false, `${field}: ${hours}`);
   }
 });
 
 test('refuses top words in the Codex CLI block', () => {
   const codex = { ...PROFILE.codex, topWords: PROFILE.claudeCode.topWords };
 
-  assert.equal(validate({ ...PROFILE, codex }), false);
+  assert.equal(validateProfile({ ...PROFILE, codex }), false);
 });
 
 test('refuses more top words than the cap', () => {
   const topWords = Array.from({ length: MAX_TOP_WORDS + 1 }, () => ({ uses: 1, word: 'fix' }));
 
-  assert.equal(validate(withTopWords(topWords)), false);
+  assert.equal(validateProfile(withTopWords(topWords)), false);
 });
 
 test('refuses a top word over the length cap, with a capital, a digit or a space', () => {
   for (const word of ['a'.repeat(MAX_WORD_LENGTH + 1), 'Fix', 'fix2', 'fix it', '']) {
-    assert.equal(validate(withTopWords([{ uses: 1, word }])), false, word);
+    assert.equal(validateProfile(withTopWords([{ uses: 1, word }])), false, word);
   }
 });
 
 test('accepts a 1.6.0 top word with Turkish letters and refuses the letters of other alphabets', () => {
   for (const word of ['çalıştır', 'değiştir', 'dosyayı', 'güncelle', 'öğür']) {
     assert.ok(
-      validate({ ...withTopWords([{ uses: 1, word }]), schemaVersion: '1.6.0' }),
-      JSON.stringify(validate.errors),
+      validateProfile({ ...withTopWords([{ uses: 1, word }]), schemaVersion: '1.6.0' }),
+      JSON.stringify(validateProfile.errors),
     );
   }
 
   for (const word of ['größe', 'éclat', 'ñandú', 'İzmir', 'тест']) {
-    assert.equal(validate(withTopWords([{ uses: 1, word }])), false, word);
+    assert.equal(validateProfile(withTopWords([{ uses: 1, word }])), false, word);
   }
 });
 
@@ -366,8 +365,8 @@ test('accepts a 1.2.0 profile with no counts and no quotes of 1.3.0', () => {
   const codex = withoutFields(PROFILE.codex, [...FIELDS_ADDED_IN_1_4_0, ...FIELDS_ADDED_IN_1_5_0]);
 
   assert.ok(
-    validate({ ...PROFILE, claudeCode, codex, schemaVersion: '1.2.0' }),
-    JSON.stringify(validate.errors),
+    validateProfile({ ...PROFILE, claudeCode, codex, schemaVersion: '1.2.0' }),
+    JSON.stringify(validateProfile.errors),
   );
 });
 
@@ -375,26 +374,29 @@ test('refuses the counts and the quotes of 1.3.0 in the Codex CLI block', () => 
   for (const field of FIELDS_ADDED_IN_1_3_0) {
     const codex = { ...PROFILE.codex, [field]: PROFILE.claudeCode[field] };
 
-    assert.equal(validate({ ...PROFILE, codex }), false, field);
+    assert.equal(validateProfile({ ...PROFILE, codex }), false, field);
   }
 });
 
 test('refuses a quote over the length cap', () => {
   const text = 'a'.repeat(MAX_QUOTE_LENGTH + 1);
 
-  assert.equal(validate(withQuotes({ frustrated: [text], repeated: [] })), false);
-  assert.equal(validate(withQuotes({ frustrated: [], repeated: [{ text, uses: 2 }] })), false);
+  assert.equal(validateProfile(withQuotes({ frustrated: [text], repeated: [] })), false);
+  assert.equal(
+    validateProfile(withQuotes({ frustrated: [], repeated: [{ text, uses: 2 }] })),
+    false,
+  );
 });
 
 test('refuses more quotes of a kind than the agent may pick', () => {
   const frustrated = Array.from({ length: MAX_PICKED_QUOTES + 1 }, (_, index) => `why ${index}`);
 
-  assert.equal(validate(withQuotes({ frustrated, repeated: [] })), false);
+  assert.equal(validateProfile(withQuotes({ frustrated, repeated: [] })), false);
 });
 
 test('refuses a quote that holds an email, a URL or a path', () => {
   for (const text of ['mail dev@example.com', 'open https://example.com', 'fix src/cart.ts']) {
-    assert.equal(validate(withQuotes({ frustrated: [text], repeated: [] })), false, text);
+    assert.equal(validateProfile(withQuotes({ frustrated: [text], repeated: [] })), false, text);
   }
 });
 
@@ -409,7 +411,7 @@ test('refuses a quote with a fullwidth sign, a format character or a C1 control'
   ];
 
   for (const text of texts) {
-    assert.equal(validate(withQuotes({ frustrated: [text], repeated: [] })), false, text);
+    assert.equal(validateProfile(withQuotes({ frustrated: [text], repeated: [] })), false, text);
   }
 });
 
@@ -417,8 +419,8 @@ test('counts the quote length in code points', () => {
   const text = `${'go '.repeat(20)}${'😀'.repeat(20)}`;
 
   assert.ok(
-    validate(withQuotes({ frustrated: [text], repeated: [] })),
-    JSON.stringify(validate.errors),
+    validateProfile(withQuotes({ frustrated: [text], repeated: [] })),
+    JSON.stringify(validateProfile.errors),
   );
 });
 
@@ -433,28 +435,34 @@ test('accepts a 1.0.0 profile with no owner name', () => {
   ]);
 
   assert.ok(
-    validate({ ...profile, claudeCode, schemaVersion: '1.0.0' }),
-    JSON.stringify(validate.errors),
+    validateProfile({ ...profile, claudeCode, schemaVersion: '1.0.0' }),
+    JSON.stringify(validateProfile.errors),
   );
 });
 
 test('accepts a profile with only the Codex CLI block', () => {
   const { claudeCode: _claudeCode, ...profile } = PROFILE;
 
-  assert.ok(validate(profile), JSON.stringify(validate.errors));
+  assert.ok(validateProfile(profile), JSON.stringify(validateProfile.errors));
 });
 
 test('refuses a profile with no agent block, even with chat blocks', () => {
   const { claudeCode: _claudeCode, codex: _codex, ...profile } = PROFILE;
 
-  assert.equal(validate(profile), false);
+  assert.equal(validateProfile(profile), false);
 });
 
 test('refuses a command or skill ranking in the Codex CLI block', () => {
   const ranking = { distinctNames: 1, top: [{ name: 'review', uses: 1 }], uses: 1 };
 
-  assert.equal(validate({ ...PROFILE, codex: { ...PROFILE.codex, commands: ranking } }), false);
-  assert.equal(validate({ ...PROFILE, codex: { ...PROFILE.codex, skills: ranking } }), false);
+  assert.equal(
+    validateProfile({ ...PROFILE, codex: { ...PROFILE.codex, commands: ranking } }),
+    false,
+  );
+  assert.equal(
+    validateProfile({ ...PROFILE, codex: { ...PROFILE.codex, skills: ranking } }),
+    false,
+  );
 });
 
 function withCodexModelName(name) {
@@ -465,38 +473,41 @@ function withCodexModelName(name) {
 
 test('accepts the model names of known vendors and the other group', () => {
   for (const name of ['claude-opus-4-5', 'gpt-5.6-sol', 'o3', 'codex-auto-review', 'other']) {
-    assert.ok(validate(withCodexModelName(name)), name);
+    assert.ok(validateProfile(withCodexModelName(name)), name);
   }
 });
 
 test('refuses a model name of no known vendor or with free text', () => {
-  assert.equal(validate(withCodexModelName('acme-deploy-7')), false);
-  assert.equal(validate(withCodexModelName('gpt my model')), false);
-  assert.equal(validate(withCodexModelName('others')), false);
+  assert.equal(validateProfile(withCodexModelName('acme-deploy-7')), false);
+  assert.equal(validateProfile(withCodexModelName('gpt my model')), false);
+  assert.equal(validateProfile(withCodexModelName('others')), false);
 });
 
 test('refuses an owner name that is empty, too long or holds a control character', () => {
-  assert.equal(validate({ ...PROFILE, ownerName: '' }), false);
-  assert.equal(validate({ ...PROFILE, ownerName: 'a'.repeat(MAX_OWNER_NAME_LENGTH + 1) }), false);
-  assert.equal(validate({ ...PROFILE, ownerName: 'Ada\nLovelace' }), false);
+  assert.equal(validateProfile({ ...PROFILE, ownerName: '' }), false);
+  assert.equal(
+    validateProfile({ ...PROFILE, ownerName: 'a'.repeat(MAX_OWNER_NAME_LENGTH + 1) }),
+    false,
+  );
+  assert.equal(validateProfile({ ...PROFILE, ownerName: 'Ada\nLovelace' }), false);
 });
 
 test('refuses a field that the schema does not name', () => {
   const profile = { ...PROFILE, claudeCode: { ...PROFILE.claudeCode, prompt: 'fix the bug' } };
 
-  assert.equal(validate(profile), false);
+  assert.equal(validateProfile(profile), false);
 });
 
 test('refuses a skill name that holds free text or a path', () => {
-  assert.equal(validate(withSkillName('see the keys')), false);
-  assert.equal(validate(withSkillName('home/dev/keys')), false);
+  assert.equal(validateProfile(withSkillName('see the keys')), false);
+  assert.equal(validateProfile(withSkillName('home/dev/keys')), false);
 });
 
 test('refuses a period day that is not a calendar date', () => {
   const transcriptPeriod = { end: '2026-10-03T08:00:00Z', start: '2026-09-30' };
   const profile = { ...PROFILE, claudeCode: { ...PROFILE.claudeCode, transcriptPeriod } };
 
-  assert.equal(validate(profile), false);
+  assert.equal(validateProfile(profile), false);
 });
 
 test('agrees with the script on the version, the name pattern and the caps', () => {

@@ -1,32 +1,29 @@
-import Ajv2020 from 'ajv/dist/2020.js';
-import addFormats from 'ajv-formats';
 import assert from 'node:assert/strict';
-import { execFile } from 'node:child_process';
-import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import { chmod, mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
-import { promisify } from 'node:util';
 
-const SCRIPT = new URL('../skills/wrapped/scripts/build-profile.mjs', import.meta.url).pathname;
-const FIXTURES = new URL('fixtures/', import.meta.url).pathname;
-const MISSING = `${FIXTURES}missing`;
+import { FIXTURES, MISSING, runScript, SCRIPT, TIME_ZONE, validateProfile } from './harness.js';
 
-const SCHEMA = JSON.parse(
-  await readFile(new URL('../schema/profile.schema.json', import.meta.url)),
-);
-
-const validate = addFormats(new Ajv2020({ strict: true })).compile(SCHEMA);
-
-// Istanbul keeps UTC+3 all year, so 09:00 UTC is hour 12 of the local day.
-const TIME_ZONE = 'Europe/Istanbul';
+// The time zone keeps UTC+3 all year, so 09:00 UTC is hour 12 of the local day.
+const NOON_HOUR = 12;
 const TUESDAY = 1;
 
 // A Tuesday that no fixture history holds.
 const SENT_AT = '2026-05-05T09:00:00Z';
 const SENT_AT_SECONDS = Date.parse(SENT_AT) / 1000;
 
-const runScript = promisify(execFile);
+const BROKEN_EXPORT_FILES = [
+  { content: '[{"a":1}', fileKind: 'a cut-off', problem: 'ends before its top-level array closes' },
+  { content: '{}', fileKind: 'a non-array', problem: 'holds no top-level array of objects' },
+  { content: '', fileKind: 'an empty', problem: 'holds no top-level array of objects' },
+  {
+    content: ' \n\t',
+    fileKind: 'a whitespace-only',
+    problem: 'holds no top-level array of objects',
+  },
+];
 
 async function createExportDir(context, conversationsByFileName) {
   const exportDir = await mkdtemp(join(tmpdir(), 'wrapped-export-'));
@@ -51,6 +48,18 @@ async function buildProfile(args) {
   const { stderr, stdout } = await runWithExports(args);
 
   return { profile: JSON.parse(stdout), stderr };
+}
+
+function determineUnreadableFileSkipReason() {
+  if (process.platform === 'win32') {
+    return 'Windows ignores the read bits of chmod, so the test cannot make a file unreadable.';
+  }
+
+  if (process.getuid() === 0) {
+    return 'Root reads a file that has no read permission.';
+  }
+
+  return undefined;
 }
 
 function toClaudeChatMessage(sender, text) {
@@ -97,11 +106,11 @@ test('counts the messages that the user sent in a claude.ai export, and not the 
   const { profile: withoutExport } = await buildProfile([]);
   const { profile } = await buildProfile(['--claude-chat-export', exportDir]);
 
-  assert.ok(validate(profile), JSON.stringify(validate.errors));
+  assert.ok(validateProfile(profile), JSON.stringify(validateProfile.errors));
   assert.equal('claudeChat' in withoutExport, false);
   assert.equal(profile.claudeChat.prompts, 3);
   assert.equal(profile.claudeChat.activeDays, 1);
-  assert.equal(profile.claudeChat.promptsByHour[12], 3);
+  assert.equal(profile.claudeChat.promptsByHour[NOON_HOUR], 3);
   assert.equal(profile.claudeChat.promptsByWeekday[TUESDAY], 3);
   assert.deepEqual(profile.claudeChat.promptHistoryPeriod, {
     end: '2026-05-05',
@@ -135,9 +144,9 @@ test('counts the typed messages of a ChatGPT export, and no hidden message or cu
 
   const { profile } = await buildProfile(['--chatgpt-export', exportDir]);
 
-  assert.ok(validate(profile), JSON.stringify(validate.errors));
+  assert.ok(validateProfile(profile), JSON.stringify(validateProfile.errors));
   assert.equal(profile.chatGpt.prompts, 2);
-  assert.equal(profile.chatGpt.promptsByHour[12], 2);
+  assert.equal(profile.chatGpt.promptsByHour[NOON_HOUR], 2);
   assert.equal('claudeChat' in profile, false);
 });
 
@@ -189,6 +198,32 @@ test('skips a ChatGPT conversation over 64 MiB and says so', async (context) => 
   assert.equal(stderr, 'Skipped ChatGPT conversations over 64 MiB: 1.\n');
 });
 
+test('reads an export that starts with a byte order mark', async (context) => {
+  const exportDir = await createExportDir(context, {});
+  const conversation = toChatGptConversation([toChatGptMessage('user', ['plan the week'])]);
+
+  await writeFile(join(exportDir, 'conversations.json'), `\uFEFF${JSON.stringify([conversation])}`);
+
+  const { profile } = await buildProfile(['--chatgpt-export', exportDir]);
+
+  assert.equal(profile.chatGpt.prompts, 1);
+});
+
+test('skips a conversation that holds no valid JSON and says so', async (context) => {
+  const exportDir = await createExportDir(context, {});
+  const kept = toChatGptConversation([toChatGptMessage('user', ['in a valid chat'])]);
+
+  await writeFile(
+    join(exportDir, 'conversations.json'),
+    `[{ "title": "cut", "mapping": not-json }, ${JSON.stringify(kept)}]`,
+  );
+
+  const { profile, stderr } = await buildProfile(['--chatgpt-export', exportDir]);
+
+  assert.equal(profile.chatGpt.prompts, 1);
+  assert.equal(stderr, 'Skipped ChatGPT conversations that hold no valid JSON: 1.\n');
+});
+
 test('fails with a clear error when the export folder holds no conversations.json', async (context) => {
   const exportDir = await createExportDir(context, { 'users.json': [] });
 
@@ -197,6 +232,37 @@ test('fails with a clear error when the export folder holds no conversations.jso
     stderr: `Found no conversations.json and no conversations-000.json in ${exportDir}. Pass the folder of the unzipped export.\n`,
   });
 });
+
+for (const { content, fileKind, problem } of BROKEN_EXPORT_FILES) {
+  test(`fails with a clear error on ${fileKind} conversations file`, async (context) => {
+    const exportDir = await createExportDir(context, {});
+    const path = join(exportDir, 'conversations.json');
+
+    await writeFile(path, content);
+
+    await assert.rejects(runWithExports(['--chatgpt-export', exportDir]), {
+      code: 1,
+      stderr: `The export file ${path} ${problem}.\n`,
+    });
+  });
+}
+
+test(
+  'fails with a clear error when the script cannot read a conversations file',
+  { skip: determineUnreadableFileSkipReason() },
+  async (context) => {
+    const exportDir = await createExportDir(context, {});
+    const path = join(exportDir, 'conversations.json');
+
+    await writeFile(path, '[]');
+    await chmod(path, 0o000);
+
+    await assert.rejects(runWithExports(['--claude-chat-export', exportDir]), {
+      code: 1,
+      stderr: `The script cannot read the export file ${path}: EACCES.\n`,
+    });
+  },
+);
 
 test('makes no profile from a chat export alone', async (context) => {
   const exportDir = await createExportDir(context, {

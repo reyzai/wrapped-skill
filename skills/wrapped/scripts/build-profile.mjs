@@ -1308,8 +1308,8 @@ async function readCodex(codexHome) {
 
 class NoHistoryError extends Error {}
 
-function hasHistory(block) {
-  return block.promptHistoryPeriod !== null || Boolean(block.transcriptPeriod);
+function hasAgentHistory(block) {
+  return block.promptHistoryPeriod !== null || block.transcriptPeriod !== null;
 }
 
 async function readChatExport(chatApp, exportDir) {
@@ -1331,8 +1331,8 @@ async function readChatExport(chatApp, exportDir) {
 async function buildProfile({ chatExportDirs, claudeConfigDir, codexHome, coworkSessionsDir }) {
   const claudeCode = await readClaudeCode(claudeConfigDir, coworkSessionsDir);
   const codex = await readCodex(codexHome);
-  const hasClaudeCode = hasHistory(claudeCode.block);
-  const hasCodex = hasHistory(codex.block);
+  const hasClaudeCode = hasAgentHistory(claudeCode.block);
+  const hasCodex = hasAgentHistory(codex.block);
   const chats = [];
 
   if (codex.skippedRolloutCount > 0) {
@@ -1364,7 +1364,9 @@ async function buildProfile({ chatExportDirs, claudeConfigDir, codexHome, cowork
     ...(hasClaudeCode && { claudeCode: claudeCode.block }),
     ...(hasCodex && { codex: codex.block }),
     ...Object.fromEntries(
-      chats.filter((chat) => hasHistory(chat.block)).map((chat) => [chat.key, chat.block]),
+      chats
+        .filter((chat) => chat.block.promptHistoryPeriod !== null)
+        .map((chat) => [chat.key, chat.block]),
     ),
   };
 }

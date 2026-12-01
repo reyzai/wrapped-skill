@@ -50,7 +50,7 @@ function isBrokenFrame(error) {
 }
 
 // A file that the reader cannot open gives no chunks, and a broken frame gives no more.
-export async function* readChunks(path) {
+async function* readChunks(path) {
   try {
     yield* openPlainOrZstdFile(path);
   } catch (error) {

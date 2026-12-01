@@ -101,7 +101,8 @@ A chat block holds the prompt numbers only: `promptHistoryPeriod`, `prompts`, `a
 - A conversation over 64 MiB is skipped. One conversation of that size holds far more text than a person types.
 - A conversation that holds no valid JSON is skipped.
 - The script prints the count of each kind of skipped conversation on stderr.
-- A conversations file that the script cannot open gives no conversations, as a history file does.
+- A conversations file that the script cannot read stops the run with an error. The error line names the file and the error code, such as `EACCES` or `EPERM`. A history file that the script cannot read is skipped instead, because the developer named no history file.
+- A conversations file that holds no top-level array, such as an empty file, stops the run with an error. A file that ends before its array closes, such as a file from a cut-off unzip, stops the run too.
 - claude.ai: each `chat_messages` item with the `sender` `human` is a user message. Its `text` is the prompt, and `created_at` is its time.
 - ChatGPT: each node of `mapping` whose `message` has the `author.role` `user` and the `content.content_type` `text` or `multimodal_text` is a user message. A typed prompt with an image or a file attached is `multimodal_text`. Its string `parts` are the prompt. Its image and file parts do not count. `create_time`, in seconds, is its time. A message with `metadata.is_visually_hidden_from_conversation` or `metadata.is_user_system_message` holds the custom instructions or other context, so it is no prompt. A message of the content type `user_editable_context` is the custom instructions too.
 - A ChatGPT conversation keeps each edited and each regenerated branch. Each user message of each branch was sent, so each one counts.

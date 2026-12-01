@@ -11,7 +11,7 @@ const MAX_LINE_BYTES = 32 * 1024 * 1024;
 const NEWLINE = 0x0a;
 
 export const COMMAND_PATTERN = /^\/([A-Za-z0-9][\w.:-]*)(?:\s+([\s\S]*))?$/u;
-const BASH_MODE_PREFIX = '!';
+export const BASH_MODE_PREFIX = '!';
 const EXIT_COMMAND_PATTERN = /^\s*(?:exit|quit)\s*$/iu;
 export const BYTE_ORDER_MARK = '\uFEFF';
 

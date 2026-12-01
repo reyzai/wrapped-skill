@@ -2,6 +2,7 @@ import { createReadStream } from 'node:fs';
 import { join } from 'node:path';
 
 import { BYTE_ORDER_MARK, listEntries, MS_PER_SECOND } from './history.mjs';
+import { toSlashCommandName } from './scrub-quote.mjs';
 
 // Bound: the script holds one conversation at a time, and never one larger than this.
 const MAX_CONVERSATION_MIB = 64;
@@ -167,7 +168,8 @@ export class ChatExport {
     this.#exportDir = exportDir;
   }
 
-  async *readUserMessages() {
+  // Yields each user message as `role` `user`, and the text of each reply as `role` `assistant`.
+  async *readMessages() {
     for (const path of await this.#listConversationFiles()) {
       yield* this.#readConversationFile(path);
     }
@@ -218,7 +220,7 @@ export class ChatExport {
           const conversation = this.#parseOrCountSkipped(item);
 
           if (conversation !== undefined) {
-            yield* this.#chatApp.toUserMessages(conversation);
+            yield* this.#chatApp.toMessages(conversation);
           }
         }
       }
@@ -255,14 +257,34 @@ export class ChatExport {
   }
 }
 
-function* toClaudeChatUserMessages(conversation) {
+// A reply with `content` repeats the text of its text items in `text`, so only one of them counts.
+function* toClaudeChatReplies(message) {
+  const texts = Array.isArray(message.content)
+    ? message.content.filter((item) => item?.type === 'text').map((item) => item.text)
+    : [message.text];
+
+  for (const text of texts) {
+    if (typeof text === 'string') {
+      yield { role: 'assistant', text };
+    }
+  }
+}
+
+function* toClaudeChatMessages(conversation) {
   if (!Array.isArray(conversation.chat_messages)) {
     return;
   }
 
   for (const message of conversation.chat_messages) {
     if (message?.sender === 'human' && typeof message.text === 'string') {
-      yield { text: message.text, time: Date.parse(message.created_at) };
+      yield {
+        role: 'user',
+        skillName: toSlashCommandName(message.text),
+        text: message.text,
+        time: Date.parse(message.created_at),
+      };
+    } else if (message?.sender === 'assistant') {
+      yield* toClaudeChatReplies(message);
     }
   }
 }
@@ -279,32 +301,53 @@ function isTypedChatGptMessage(message) {
   );
 }
 
-// A conversation keeps each edited and each regenerated branch in `mapping`. Each user message of
-// each branch was sent, so each one counts.
-function* toChatGptUserMessages(conversation) {
+// A tool result has the role `tool`. A text message to a tool, such as `bio`, names that tool as
+// its `recipient`, so only a reply to `all` shows in the chat. Code that the model runs has its
+// own content type.
+function isVisibleChatGptReply(message) {
+  return (
+    message?.author?.role === 'assistant' &&
+    message.recipient === 'all' &&
+    message.content?.content_type === 'text' &&
+    Array.isArray(message.content.parts) &&
+    message.metadata?.is_visually_hidden_from_conversation !== true
+  );
+}
+
+// A conversation keeps each edited and each regenerated branch in `mapping`. Each message of each
+// branch was sent, so each one counts.
+function* toChatGptMessages(conversation) {
   for (const node of Object.values(conversation.mapping ?? {})) {
     const message = node?.message;
 
     if (isTypedChatGptMessage(message)) {
       const text = message.content.parts.filter((part) => typeof part === 'string').join('\n');
 
-      yield { text, time: message.create_time * MS_PER_SECOND };
+      yield { role: 'user', text, time: message.create_time * MS_PER_SECOND };
+    } else if (isVisibleChatGptReply(message)) {
+      for (const part of message.content.parts) {
+        if (typeof part === 'string') {
+          yield { role: 'assistant', text: part };
+        }
+      }
     }
   }
 }
 
 // Each chat app: its command-line flag, its block in the profile and the reader of its messages.
+// Only claude.ai runs a skill from a typed slash command, so only its user messages carry a
+// `skillName`.
 export const CHAT_APPS = [
   {
     appName: 'claude.ai',
     flag: 'claude-chat-export',
     key: 'claudeChat',
-    toUserMessages: toClaudeChatUserMessages,
+    toMessages: toClaudeChatMessages,
   },
   {
     appName: 'ChatGPT',
     flag: 'chatgpt-export',
     key: 'chatGpt',
-    toUserMessages: toChatGptUserMessages,
+    toMessages: toChatGptMessages,
   },
 ];

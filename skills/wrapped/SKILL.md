@@ -35,11 +35,13 @@ Run no command and read no file before the developer answers. Show this text as 
 > - Your global git user name (`git config --global user.name`). The story shows it.
 > - For each agent, counts: sessions, prompts, active days, prompts in each hour of the day, prompts on each day of the week, and tokens by kind.
 > - For each agent, the active hours of all sessions and of the longest session.
-> - For each chat export, counts: prompts, active days, prompts in each hour of the day and prompts on each day of the week, and its first and last day. No chat text uploads.
+> - For each chat export, counts: prompts, active days, prompts in each hour of the day and prompts on each day of the week, and its first and last day. Only these counts and the slash command names of a claude.ai export upload. No other chat text uploads.
+> - For each chat export, an estimate of the reply tokens: the characters (Unicode code points) of the replies divided by 4.
+> - For a claude.ai export, the ten names you typed most often as a slash command at the start of a message, such as `/grilling`, with their counts. Any word right after a slash at the start of a message counts as a name, unless it looks like a key.
 > - The number of days with a prompt to any agent or chat app.
 > - For each agent, the first and the last day of its history.
 > - The names of your ten most used Claude skills and slash commands, as you typed them, with their counts.
-> - For each agent, the ten shell commands it ran most, with their counts. Only well-known public tools count, such as `git push` or `pnpm test`. The helpers that the agent runs on its own to read and edit files, such as `grep` or `cat`, do not count. No path, argument, value or URL uploads.
+> - For each agent, the ten shell commands you typed most in bash mode, after a `!`, with their counts. A command that the agent ran on its own does not count. Only well-known public tools count, such as `git push` or `pnpm test`. Helpers that read and edit files, such as `grep` or `cat`, do not count. No path, argument, value or URL uploads.
 > - For each agent, the names of the ten files it edited most, with their counts. A file name uploads with no folder. A name that looks like a secret file, such as `.env` or `server.pem`, does not upload. A file name can hold a project name. You see the top file names only in the story, after the upload.
 > - For each agent, the names of its ten most used models, with their counts. A model name uploads only when it starts with `claude-`, `gpt-`, `chatgpt-`, `codex-` or `o` and a digit. Every other model name uploads as `other`.
 > - For Claude, counts of repeated prompts, and of prompts that say "please", "thanks" or a swear word.

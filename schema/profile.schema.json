@@ -1,6 +1,6 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
-  "$id": "https://wrapped.reyz.ai/schemas/profile/1.8.0.json",
+  "$id": "https://wrapped.reyz.ai/schemas/profile/1.9.0.json",
   "title": "Profile",
   "description": "The owner name, and the numbers and name lists that the wrapped skill computes from the local history of each coding agent, and from each chat data export that the developer passes. Each agent and each chat app has its own block, so each name list and each number belongs to one agent or one chat app. The Claude Code block also holds short quotes of prompts and the words that the developer typed most often. The agent picks each quote from a sample, and the script masks it. Each word is in a fixed list of common English or Turkish words. Apart from the quotes, the words and the file names, the payload holds no prompt text, no path and no project name.",
   "type": "object",
@@ -9,7 +9,18 @@
   "properties": {
     "schemaVersion": {
       "description": "The version in the $id of the schema that the payload follows.",
-      "enum": ["1.0.0", "1.1.0", "1.2.0", "1.3.0", "1.4.0", "1.5.0", "1.6.0", "1.7.0", "1.8.0"]
+      "enum": [
+        "1.0.0",
+        "1.1.0",
+        "1.2.0",
+        "1.3.0",
+        "1.4.0",
+        "1.5.0",
+        "1.6.0",
+        "1.7.0",
+        "1.8.0",
+        "1.9.0"
+      ]
     },
     "ownerName": {
       "description": "The global git user name of the developer. The story shows it. Added in 1.1.0.",
@@ -30,11 +41,11 @@
     },
     "claudeChat": {
       "$ref": "#/$defs/chatExport",
-      "description": "The prompts of a claude.ai data export. Added in 1.8.0."
+      "description": "The prompts, the reply token estimate and the typed skills of a claude.ai data export. Added in 1.8.0. The reply token estimate and the skills came in 1.9.0."
     },
     "chatGpt": {
       "$ref": "#/$defs/chatExport",
-      "description": "The prompts of a ChatGPT data export. Added in 1.8.0."
+      "description": "The prompts and the reply token estimate of a ChatGPT data export. Added in 1.8.0. The reply token estimate came in 1.9.0."
     }
   },
   "anyOf": [
@@ -198,7 +209,7 @@
       "pattern": "^[a-z0-9][a-z0-9._-]{0,31}(?: [a-z0-9][a-z0-9._-]{0,31})?$"
     },
     "shellCommands": {
-      "description": "The shell commands that the agent ran. Each command of a list counts, a pipeline only by its first command. Added in 1.5.0.",
+      "description": "Shell command names. Each command of a list counts, a pipeline only by its first command. Added in 1.5.0.",
       "$ref": "#/$defs/rankingShape",
       "type": "object",
       "properties": {
@@ -469,7 +480,11 @@
         },
         "shellCommands": {
           "$ref": "#/$defs/shellCommands",
-          "description": "The `Bash` tool calls. A tool call that a forked subagent copies counts once."
+          "description": "The `Bash` tool calls. A tool call that a forked subagent copies counts once. The 1.9.0 script no longer writes it, because the agent chose these commands. `typedShellCommands` replaces it."
+        },
+        "typedShellCommands": {
+          "$ref": "#/$defs/shellCommands",
+          "description": "The shell commands that the developer typed in bash mode, with the `!` prefix: the `!` lines of `history.jsonl`, and the bash mode input of a transcript whose session `history.jsonl` does not hold. A `Bash` tool call of the agent does not count. The script leaves the field out when no name counts. Added in 1.9.0."
         },
         "editedFiles": {
           "$ref": "#/$defs/editedFiles",
@@ -562,7 +577,11 @@
         },
         "shellCommands": {
           "$ref": "#/$defs/shellCommands",
-          "description": "The completed command items that run a script in a shell. A fork counts from the end of its copy."
+          "description": "The completed command items that run a script in a shell. A fork counts from the end of its copy. The 1.9.0 script no longer writes it, because the agent chose these commands. `typedShellCommands` replaces it."
+        },
+        "typedShellCommands": {
+          "$ref": "#/$defs/shellCommands",
+          "description": "The shell commands that the developer typed with the `!` prefix: the `!` lines of `history.jsonl`, and the completed command items with the source `user_shell` of a thread that `history.jsonl` does not hold. A command item of the agent does not count. The script leaves the field out when no name counts. Added in 1.9.0."
         },
         "editedFiles": {
           "$ref": "#/$defs/editedFiles",
@@ -571,7 +590,7 @@
       }
     },
     "chatExport": {
-      "description": "The prompt numbers of the `conversations.json` file of a chat data export, or of its numbered parts. A prompt is a message that the user sent, by the prompt rules of Claude Code. The export gives no tokens and no sessions here, so the block holds prompt numbers only.",
+      "description": "The numbers of the `conversations.json` file of a chat data export, or of its numbered parts. A prompt is a message that the user sent, by the prompt rules of Claude Code. The export gives no token counts and no sessions, so the block holds the prompt numbers, an estimate of the reply tokens and, for claude.ai, the typed skills.",
       "type": "object",
       "additionalProperties": false,
       "required": [
@@ -599,6 +618,14 @@
         },
         "promptsByWeekday": {
           "$ref": "#/$defs/promptsByWeekday"
+        },
+        "estimatedOutputTokens": {
+          "$ref": "#/$defs/count",
+          "description": "The tokens of the assistant replies, estimated as the characters (Unicode code points) of their text divided by 4 and rounded. The export holds no token counts. Added in 1.9.0."
+        },
+        "skills": {
+          "$ref": "#/$defs/ranking",
+          "description": "Names that the user typed as a slash command at the start of a prompt, such as `/grilling`. Only a claude.ai export fills it. Added in 1.9.0."
         }
       }
     }

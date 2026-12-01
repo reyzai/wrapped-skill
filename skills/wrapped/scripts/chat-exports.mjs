@@ -1,10 +1,10 @@
-import { open, readdir } from 'node:fs/promises';
 import { join } from 'node:path';
 
-import { isUsableTime, MS_PER_SECOND, SKIPPED_READ_ERRORS } from './history.mjs';
+import { BYTE_ORDER_MARK, listEntries, MS_PER_SECOND, readChunks } from './history.mjs';
 
 // Bound: the script holds one conversation at a time, and never one larger than this.
-export const MAX_CONVERSATION_BYTES = 64 * 1024 * 1024;
+const MAX_CONVERSATION_MIB = 64;
+const MAX_CONVERSATION_BYTES = MAX_CONVERSATION_MIB * 1024 * 1024;
 
 const OPEN_BRACE = 0x7b;
 const CLOSE_BRACE = 0x7d;
@@ -14,6 +14,7 @@ const QUOTE = 0x22;
 const BACKSLASH = 0x5c;
 const COMMA = 0x2c;
 const WHITESPACE_BYTES = new Set([0x20, 0x09, 0x0a, 0x0d]);
+const BYTE_ORDER_MARK_BYTES = Buffer.from(BYTE_ORDER_MARK);
 
 const OVERSIZED_ITEM = Symbol('oversized item');
 
@@ -27,27 +28,42 @@ const TYPED_CONTENT_TYPES = new Set(['text', 'multimodal_text']);
 
 export class ChatExportError extends Error {}
 
+class JsonArrayError extends Error {}
+
 // Finds the objects of a top-level JSON array in a byte stream. It tracks the strings and their
 // escapes, so a bracket inside a string never ends an object.
 class JsonArrayScanner {
+  #maxItemBytes;
   #state = 'beforeArray';
+  #isFirstChunk = true;
   #depth = 0;
   #isInString = false;
   #isEscaped = false;
   #itemChunks = [];
   #itemBytes = 0;
 
+  constructor(maxItemBytes) {
+    this.#maxItemBytes = maxItemBytes;
+  }
+
   // Yields the JSON text of each object that ends in the chunk, or `OVERSIZED_ITEM` for an object
   // over the cap.
   *scan(chunk) {
+    const skipsByteOrderMark =
+      this.#isFirstChunk &&
+      BYTE_ORDER_MARK_BYTES.equals(chunk.subarray(0, BYTE_ORDER_MARK_BYTES.length));
+
+    const firstIndex = skipsByteOrderMark ? BYTE_ORDER_MARK_BYTES.length : 0;
     let itemStart = 0;
 
-    for (let index = 0; index < chunk.length; index += 1) {
+    this.#isFirstChunk = false;
+
+    for (let index = firstIndex; index < chunk.length; index += 1) {
       const byte = chunk[index];
 
       if (this.#state === 'inItem') {
-        if (this.#isItemEnd(byte)) {
-          this.#keep(chunk.subarray(itemStart, index + 1));
+        if (this.#trackByteAndDetectItemEnd(byte)) {
+          this.#appendItemBytesOrDropPastCap(chunk.subarray(itemStart, index + 1));
           this.#state = 'betweenItems';
 
           yield this.#takeItem();
@@ -69,26 +85,23 @@ class JsonArrayScanner {
       } else if (this.#state === 'betweenItems' && byte === CLOSE_BRACKET) {
         this.#state = 'afterArray';
       } else if (this.#state !== 'betweenItems' || byte !== COMMA) {
-        throw new ChatExportError(
-          'A conversations file of the export holds no list of conversations.',
-        );
+        throw new JsonArrayError('holds no top-level array of objects');
       }
     }
 
     if (this.#state === 'inItem') {
-      this.#keep(chunk.subarray(itemStart));
+      this.#appendItemBytesOrDropPastCap(chunk.subarray(itemStart));
     }
   }
 
+  // A file that the reader skips gives no bytes, so a stream with no array holds no item.
   finish() {
-    if (this.#state !== 'afterArray') {
-      throw new ChatExportError(
-        'A conversations file of the export ends before its last conversation.',
-      );
+    if (this.#state === 'betweenItems' || this.#state === 'inItem') {
+      throw new JsonArrayError('ends before its top-level array closes');
     }
   }
 
-  #isItemEnd(byte) {
+  #trackByteAndDetectItemEnd(byte) {
     if (this.#isInString) {
       if (this.#isEscaped) {
         this.#isEscaped = false;
@@ -112,11 +125,10 @@ class JsonArrayScanner {
     return this.#depth === 0;
   }
 
-  // Past the cap, the scanner drops the bytes and only counts them.
-  #keep(bytes) {
+  #appendItemBytesOrDropPastCap(bytes) {
     this.#itemBytes += bytes.length;
 
-    if (this.#itemBytes > MAX_CONVERSATION_BYTES) {
+    if (this.#itemBytes > this.#maxItemBytes) {
       this.#itemChunks = [];
     } else {
       this.#itemChunks.push(bytes);
@@ -125,7 +137,7 @@ class JsonArrayScanner {
 
   #takeItem() {
     const item =
-      this.#itemBytes > MAX_CONVERSATION_BYTES
+      this.#itemBytes > this.#maxItemBytes
         ? OVERSIZED_ITEM
         : Buffer.concat(this.#itemChunks, this.#itemBytes).toString('utf8');
 
@@ -136,86 +148,104 @@ class JsonArrayScanner {
   }
 }
 
-function parseConversation(json) {
-  try {
-    return JSON.parse(json);
-  } catch {
-    return undefined;
-  }
-}
+// Reads only the conversation files of an export. The other files, such as `users.json` or the
+// memories, hold personal data that the profile never needs.
+export class ChatExport {
+  #chatApp;
+  #exportDir;
+  #oversizedConversationCount = 0;
+  #brokenConversationCount = 0;
 
-async function listFileNames(exportDir) {
-  try {
-    return await readdir(exportDir);
-  } catch (error) {
-    if (SKIPPED_READ_ERRORS.has(error.code)) {
-      return [];
+  constructor(chatApp, exportDir) {
+    this.#chatApp = chatApp;
+    this.#exportDir = exportDir;
+  }
+
+  async *readUserMessages() {
+    for (const path of await this.#listConversationFiles()) {
+      yield* this.#readConversationFile(path);
+    }
+  }
+
+  toSkipWarnings() {
+    const { appName } = this.#chatApp;
+    const warnings = [];
+
+    if (this.#oversizedConversationCount > 0) {
+      warnings.push(
+        `Skipped ${appName} conversations over ${MAX_CONVERSATION_MIB} MiB: ${this.#oversizedConversationCount}.`,
+      );
     }
 
-    throw error;
-  }
-}
+    if (this.#brokenConversationCount > 0) {
+      warnings.push(
+        `Skipped ${appName} conversations that hold no valid JSON: ${this.#brokenConversationCount}.`,
+      );
+    }
 
-async function listConversationFiles(exportDir) {
-  const fileNames = await listFileNames(exportDir);
-
-  const conversationFileNames = fileNames.includes(CONVERSATIONS_FILE_NAME)
-    ? [CONVERSATIONS_FILE_NAME]
-    : fileNames.filter((fileName) => CONVERSATIONS_PART_PATTERN.test(fileName)).sort();
-
-  if (conversationFileNames.length === 0) {
-    throw new ChatExportError(
-      `Found no conversations.json and no conversations-000.json in ${exportDir}. Pass the folder of the unzipped export.`,
-    );
+    return warnings;
   }
 
-  return conversationFileNames.map((fileName) => join(exportDir, fileName));
-}
+  async #listConversationFiles() {
+    const entries = await listEntries(this.#exportDir);
+    const fileNames = entries.filter((entry) => entry.isFile()).map((entry) => entry.name);
 
-async function readConversationFileAndCountPrompts(path, toUserMessages, promptTally) {
-  const file = await open(path);
-  const scanner = new JsonArrayScanner();
-  let skippedConversationCount = 0;
+    const conversationFileNames = fileNames.includes(CONVERSATIONS_FILE_NAME)
+      ? [CONVERSATIONS_FILE_NAME]
+      : fileNames.filter((fileName) => CONVERSATIONS_PART_PATTERN.test(fileName)).sort();
 
-  for await (const chunk of file.createReadStream()) {
-    for (const item of scanner.scan(chunk)) {
-      if (item === OVERSIZED_ITEM) {
-        skippedConversationCount += 1;
+    if (conversationFileNames.length === 0) {
+      throw new ChatExportError(
+        `Found no conversations.json and no conversations-000.json in ${this.#exportDir}. Pass the folder of the unzipped export.`,
+      );
+    }
 
-        continue;
-      }
+    return conversationFileNames.map((fileName) => join(this.#exportDir, fileName));
+  }
 
-      for (const { text, time } of toUserMessages(parseConversation(item))) {
-        if (text.trim() !== '' && isUsableTime(time)) {
-          promptTally.add(text, time);
+  async *#readConversationFile(path) {
+    const scanner = new JsonArrayScanner(MAX_CONVERSATION_BYTES);
+
+    try {
+      for await (const chunk of readChunks(path)) {
+        for (const item of scanner.scan(chunk)) {
+          const conversation = this.#parseOrCountSkipped(item);
+
+          if (conversation !== undefined) {
+            yield* this.#chatApp.toUserMessages(conversation);
+          }
         }
       }
+
+      scanner.finish();
+    } catch (error) {
+      if (error instanceof JsonArrayError) {
+        throw new ChatExportError(`The export file ${path} ${error.message}.`);
+      }
+
+      throw error;
     }
   }
 
-  scanner.finish();
+  #parseOrCountSkipped(item) {
+    if (item === OVERSIZED_ITEM) {
+      this.#oversizedConversationCount += 1;
 
-  return skippedConversationCount;
-}
+      return undefined;
+    }
 
-// Reads only the conversation files. The other files of an export, such as `users.json` or the
-// memories, hold personal data that the profile never needs.
-export async function readConversationsAndCountPrompts(exportDir, toUserMessages, promptTally) {
-  let skippedConversationCount = 0;
+    try {
+      return JSON.parse(item);
+    } catch {
+      this.#brokenConversationCount += 1;
 
-  for (const path of await listConversationFiles(exportDir)) {
-    skippedConversationCount += await readConversationFileAndCountPrompts(
-      path,
-      toUserMessages,
-      promptTally,
-    );
+      return undefined;
+    }
   }
-
-  return skippedConversationCount;
 }
 
-export function* toClaudeChatUserMessages(conversation) {
-  if (!Array.isArray(conversation?.chat_messages)) {
+function* toClaudeChatUserMessages(conversation) {
+  if (!Array.isArray(conversation.chat_messages)) {
     return;
   }
 
@@ -240,8 +270,8 @@ function isTypedChatGptMessage(message) {
 
 // A conversation keeps each edited and each regenerated branch in `mapping`. Each user message of
 // each branch was sent, so each one counts.
-export function* toChatGptUserMessages(conversation) {
-  for (const node of Object.values(conversation?.mapping ?? {})) {
+function* toChatGptUserMessages(conversation) {
+  for (const node of Object.values(conversation.mapping ?? {})) {
     const message = node?.message;
 
     if (isTypedChatGptMessage(message)) {
@@ -251,3 +281,19 @@ export function* toChatGptUserMessages(conversation) {
     }
   }
 }
+
+// Each chat app: its command-line flag, its block in the profile and the reader of its messages.
+export const CHAT_APPS = [
+  {
+    appName: 'claude.ai',
+    flag: 'claude-chat-export',
+    key: 'claudeChat',
+    toUserMessages: toClaudeChatUserMessages,
+  },
+  {
+    appName: 'ChatGPT',
+    flag: 'chatgpt-export',
+    key: 'chatGpt',
+    toUserMessages: toChatGptUserMessages,
+  },
+];

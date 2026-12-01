@@ -29,14 +29,14 @@ async function writePromptHistory(machine, entries) {
   await writeFile(join(machine.claudeConfigDir, 'history.jsonl'), `${lines.join('\n')}\n`);
 }
 
-async function sample(machine) {
+async function sample(machine, timeout = SAMPLE_TIMEOUT_MS) {
   const { stdout } = await runScript(process.execPath, [SCRIPT, '--sample'], {
     env: {
       CLAUDE_CONFIG_DIR: machine.claudeConfigDir,
       HOME: machine.claudeConfigDir,
       XDG_CONFIG_HOME: machine.configHome,
     },
-    timeout: SAMPLE_TIMEOUT_MS,
+    timeout,
   });
 
   const [quoteSample] = stdout.split('Most used words:\n');
@@ -322,7 +322,8 @@ test('samples the newest prompts as recent after the quote pool is full', async 
 
   await writePromptHistory(machine, [...oldPrompts, { display: 'why is the newest one red' }]);
 
-  const [heading, newest] = (await sample(machine)).split('\n');
+  // The script reads 100 000 lines here, which takes seconds on a busy CI runner.
+  const [heading, newest] = (await sample(machine, 60_000)).split('\n');
 
   assert.equal(heading, 'Recent prompts:');
   assert.equal(newest, '1. why is the newest one red');

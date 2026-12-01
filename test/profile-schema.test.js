@@ -3,6 +3,7 @@ import { test } from 'node:test';
 
 import {
   MAX_ACTIVE_HOURS,
+  MAX_DISTINCT_NAMES,
   MAX_OWNER_NAME_LENGTH,
   MAX_SESSION_HOURS,
   MAX_TOP_NAMES,
@@ -16,7 +17,7 @@ import {
   SECRET_FILE_NAME_PATTERN,
 } from '../skills/wrapped/scripts/file-names.mjs';
 import { MAX_PICKED_QUOTES } from '../skills/wrapped/scripts/quotes.mjs';
-import { MAX_QUOTE_LENGTH, QUOTE_PATTERN } from '../skills/wrapped/scripts/scrub-quote.mjs';
+import { MAX_PROMPT_LENGTH, QUOTE_PATTERN } from '../skills/wrapped/scripts/scrub-quote.mjs';
 import { SHELL_COMMAND_PATTERN } from '../skills/wrapped/scripts/shell-commands.mjs';
 import {
   MAX_TOP_WORDS,
@@ -161,6 +162,84 @@ function withSkillName(name) {
 
 test('accepts a complete profile', () => {
   assert.ok(validateProfile(PROFILE), JSON.stringify(validateProfile.errors));
+});
+
+const PERSON_FIELDS = [
+  'commands',
+  'editedFiles',
+  'models',
+  'promptsWithPlease',
+  'promptsWithSwearWord',
+  'promptsWithThanks',
+  'quotes',
+  'repeatedPrompts',
+  'skills',
+  'topWords',
+  'typedShellCommands',
+];
+
+const MCP_TOOLS = {
+  distinctNames: 2,
+  top: [
+    { name: 'linear__save_issue', uses: 3 },
+    { name: 'plugin_figma_figma__get_screenshot', uses: 1 },
+  ],
+  uses: 4,
+};
+
+const MCP_SERVERS = {
+  distinctNames: 2,
+  top: [
+    { name: 'linear', uses: 3 },
+    { name: 'plugin_figma_figma', uses: 1 },
+  ],
+  uses: 4,
+};
+
+function toProfileOf1100() {
+  const personFields = PERSON_FIELDS.map((field) => [field, PROFILE.claudeCode[field]]);
+  const { agentPhrases, stops } = PROFILE.claudeCode;
+
+  return {
+    ...PROFILE,
+    ...Object.fromEntries(personFields),
+    mcpServers: MCP_SERVERS,
+    mcpTools: MCP_TOOLS,
+    quotes: {
+      recent: PROFILE.claudeCode.quotes.frustrated,
+      repeated: PROFILE.claudeCode.quotes.repeated,
+    },
+    claudeCode: withoutFields(PROFILE.claudeCode, PERSON_FIELDS),
+    codex: { ...withoutFields(PROFILE.codex, PERSON_FIELDS), agentPhrases, stops },
+    schemaVersion: '1.10.0',
+  };
+}
+
+test('accepts a 1.10.0 profile with the counts of the person at the top level', () => {
+  assert.ok(validateProfile(toProfileOf1100()), JSON.stringify(validateProfile.errors));
+});
+
+test('refuses the recent quotes under the key of 1.9.0 at the top level', () => {
+  const { quotes } = toProfileOf1100();
+
+  assert.equal(
+    validateProfile({ ...toProfileOf1100(), quotes: { frustrated: quotes.recent, repeated: [] } }),
+    false,
+  );
+});
+
+test('refuses an MCP name that holds free text or a path', () => {
+  for (const name of ['linear save', 'home/dev/keys', '']) {
+    const mcpTools = { distinctNames: 1, top: [{ name, uses: 1 }], uses: 1 };
+
+    assert.equal(validateProfile({ ...toProfileOf1100(), mcpTools }), false, name);
+  }
+});
+
+test('refuses more distinct names than the script keeps', () => {
+  const skills = { ...PROFILE.claudeCode.skills, distinctNames: MAX_DISTINCT_NAMES + 1 };
+
+  assert.equal(validateProfile({ ...toProfileOf1100(), skills }), false);
 });
 
 test('accepts a 1.8.0 profile with the shell commands of the agent, and no 1.9.0 field', () => {
@@ -374,22 +453,20 @@ test('refuses more top words than the cap', () => {
   assert.equal(validateProfile(withTopWords(topWords)), false);
 });
 
-test('refuses a top word over the length cap, with a capital, a digit or a space', () => {
-  for (const word of ['a'.repeat(MAX_WORD_LENGTH + 1), 'Fix', 'fix2', 'fix it', '']) {
+test('refuses a top word with a capital, a digit, a space or a leading mark', () => {
+  for (const word of ['Fix', 'fix2', 'fix it', '', 'İzmir', '\u0301fix']) {
     assert.equal(validateProfile(withTopWords([{ uses: 1, word }])), false, word);
   }
 });
 
-test('accepts a 1.6.0 top word with Turkish letters and refuses the letters of other alphabets', () => {
-  for (const word of ['çalıştır', 'değiştir', 'dosyayı', 'güncelle', 'öğür']) {
+test('accepts a top word of any length in any script', () => {
+  const words = ['zorblax', 'çalıştır', 'größe', 'éclat', 'тест', 'हिंदी', '日本語', 'a'.repeat(40)];
+
+  for (const word of words) {
     assert.ok(
-      validateProfile({ ...withTopWords([{ uses: 1, word }]), schemaVersion: '1.6.0' }),
+      validateProfile(withTopWords([{ uses: 1, word }])),
       JSON.stringify(validateProfile.errors),
     );
-  }
-
-  for (const word of ['größe', 'éclat', 'ñandú', 'İzmir', 'тест']) {
-    assert.equal(validateProfile(withTopWords([{ uses: 1, word }])), false, word);
   }
 });
 
@@ -408,22 +485,22 @@ test('accepts a 1.2.0 profile with no counts and no quotes of 1.3.0', () => {
   );
 });
 
-test('refuses the counts and the quotes of 1.3.0 in the Codex CLI block', () => {
-  for (const field of FIELDS_ADDED_IN_1_3_0) {
+test('refuses the prompt counts and the quotes of 1.3.0 in the Codex CLI block', () => {
+  const fields = FIELDS_ADDED_IN_1_3_0.filter(
+    (field) => !['stops', 'agentPhrases'].includes(field),
+  );
+
+  for (const field of fields) {
     const codex = { ...PROFILE.codex, [field]: PROFILE.claudeCode[field] };
 
     assert.equal(validateProfile({ ...PROFILE, codex }), false, field);
   }
 });
 
-test('refuses a quote over the length cap', () => {
-  const text = 'a'.repeat(MAX_QUOTE_LENGTH + 1);
+test('accepts a quote longer than 80 code points', () => {
+  const text = 'a'.repeat(81);
 
-  assert.equal(validateProfile(withQuotes({ frustrated: [text], repeated: [] })), false);
-  assert.equal(
-    validateProfile(withQuotes({ frustrated: [], repeated: [{ text, uses: 2 }] })),
-    false,
-  );
+  assert.ok(validateProfile(withQuotes({ frustrated: [text], repeated: [{ text, uses: 2 }] })));
 });
 
 test('refuses more quotes of a kind than the agent may pick', () => {
@@ -555,15 +632,17 @@ test('agrees with the script on the version, the name pattern and the caps', () 
   assert.equal(SCHEMA.$defs.modelName.pattern, `${MODEL_VENDOR_PATTERN.source}|^${OTHER_MODELS}$`);
   assert.equal(SCHEMA.$defs.rankingShape.properties.top.maxItems, MAX_TOP_NAMES);
   assert.equal(SCHEMA.properties.ownerName.maxLength, MAX_OWNER_NAME_LENGTH);
-  assert.equal(SCHEMA.$defs.quote.maxLength, MAX_QUOTE_LENGTH);
   assert.equal(
     SCHEMA.$defs.quote.pattern,
     QUOTE_PATTERN.source.replace('[^', String.raw`[^\u0000-\u001f\u007f`),
   );
-  assert.equal(SCHEMA.$defs.quotes.properties.repeated.maxItems, MAX_PICKED_QUOTES);
-  assert.equal(SCHEMA.$defs.quotes.properties.frustrated.maxItems, MAX_PICKED_QUOTES);
-  assert.equal(SCHEMA.$defs.topWords.maxItems, MAX_TOP_WORDS);
+  assert.equal(SCHEMA.$defs.repeatedQuotes.maxItems, MAX_PICKED_QUOTES);
+  assert.equal(SCHEMA.$defs.quotes.properties.recent.maxItems, MAX_PICKED_QUOTES);
+  assert.equal(SCHEMA.$defs.legacyQuotes.properties.frustrated.maxItems, MAX_PICKED_QUOTES);
+  assert.equal(SCHEMA.$defs.quote.maxLength, MAX_PROMPT_LENGTH);
   assert.equal(SCHEMA.$defs.word.maxLength, MAX_WORD_LENGTH);
+  assert.equal(SCHEMA.$defs.topWords.maxItems, MAX_TOP_WORDS);
+  assert.equal(SCHEMA.$defs.rankingShape.properties.distinctNames.maximum, MAX_DISTINCT_NAMES);
   assert.equal(SCHEMA.$defs.word.pattern, WORD_PATTERN.source);
   assert.equal(SCHEMA.$defs.activeHours.maximum, MAX_ACTIVE_HOURS);
   assert.equal(SCHEMA.$defs.longestSessionHours.maximum, MAX_SESSION_HOURS);

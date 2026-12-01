@@ -40,7 +40,7 @@ Then ask your agent for your Wrapped, in the terminal or in the desktop app. You
 
 1. **Consent.** The agent shows what the skill reads and uploads, and waits for your answer.
 2. **Chat exports.** The agent asks for the zip file of a claude.ai or ChatGPT data export. This step is optional. An export can take a long time to come, so you can go on without it and run the skill again later.
-3. **Quotes.** The script picks at most 20 candidate quotes from your Claude prompts, and masks them. The agent picks at most 10 of them. It skips each one with code, a name or anything private.
+3. **Quotes.** The script lists your repeated prompts, your short prompts and your 10 newest other prompts as candidate quotes, and masks them. The agent groups the prompts that mean the same, such as `ok` and `okay`, and picks at most 10 quotes. It skips each one with code, a name or anything private.
 4. **Upload.** The script counts your history and uploads the profile. Just before this run, the agent unzips each chat export into a temporary folder. It deletes that folder after the last run, or at any stop before it.
 5. **Story.** The agent shows the link to your story. Run the skill again later to update the story at the same link.
 
@@ -74,22 +74,22 @@ The script reads no other file of these folders or of the export. To get a data 
 - Prompt counts for each chat export, with its first and last day, and an estimate of its reply tokens.
 - For a claude.ai export, the ten most used names that you typed as a slash command, such as `/grilling`, with their counts.
 - The number of days with a prompt to any agent or chat app.
-- For each agent, the ten shell commands you typed most after a `!`, and the ten most used edited file names and models, with their counts. A shell command that the agent ran on its own does not count.
-- For Claude, the ten most used skills, slash commands and common words, with their counts.
-- For Claude, counts of repeated prompts, "please", "thanks", swear words, stops, denied tool calls, "You're absolutely right" and apologies.
-- For Claude, the day with the most stops.
-- At most ten short quotes of your own Claude prompts, each at most 80 characters.
+- Over all agents, the ten shell commands you typed most after a `!`, and the ten most used edited file names and models, with their counts. A shell command that the agent ran on its own does not count.
+- Over all agents, the ten most used skills, slash commands, MCP tools, MCP servers and words, with their counts. Any word that the agent does not mark as a filler word can upload, also a name.
+- Over all agents, counts of repeated prompts, and of prompts with a word that the agent marks as "please", "thanks" or a swear word.
+- For each agent, counts of stops, denied approvals, "You're absolutely right" and apologies, and the day with the most stops.
+- At most ten quotes of your own Claude or Codex prompts, each one line long.
 
 The consent text in [`SKILL.md`](skills/wrapped/SKILL.md#1-ask-for-consent) is the full list, with each limit.
 
 ### What stays on your machine
 
 - Your history files. The script reads them on your machine.
-- Your prompt text, code, file paths and project names. Only the quotes, the common words and the file names are exceptions.
+- Your prompt text, code, file paths and project names. Only the quotes, the top words, the file names and the MCP names are exceptions.
 - The text of your chat exports. Only their counts and the slash command names of a claude.ai export upload.
 - The upload token of your story. The script saves it in `reyz-wrapped/uploads.json` in your config folder, and never prints it.
 
-The script masks emails, paths, URLs, IP addresses and long numbers in each quote. It drops a prompt with a key shape, a password word, code or a paste. A shell command counts only when it is a well-known public tool, and it uploads with no argument. A file name uploads with no folder, and a name that looks like a secret file, such as `.env`, never uploads.
+The script masks emails, paths, URLs, IP addresses and long numbers in each quote. It drops a prompt with a key shape, a password word, code or a paste. A shell command counts only when it is a well-known public tool, and it uploads with no argument. A file name uploads with no folder, and a name that looks like a secret file, such as `.env`, never uploads. An MCP server or tool name that looks like a key, an IP address or a host never uploads. A top word that is a password word or looks like a key never uploads.
 
 Anyone with the link of your story can see it. No page lists the stories, and the site asks search engines not to index them.
 
@@ -105,8 +105,9 @@ node skills/wrapped/scripts/build-profile.mjs
 | --- | --- |
 | *(none)* | Prints the profile as JSON. Uploads nothing. |
 | `--output <path>` | Writes the profile to a file. |
-| `--sample` | Prints at most 20 numbered candidate quotes, and saves them for the pick. |
+| `--sample` | Prints the numbered candidate quotes, and saves them for the pick. |
 | `--upload` | Builds the profile and uploads it. |
+| `--group 1,4,9` | With `--upload`: candidate quotes that mean the same. The script adds up their uses. Give one flag for each group. |
 | `--pick 2,5,11` | With `--upload`: the candidate quotes to upload, at most 5 of each kind. |
 | `--claude-chat-export <folder>` | Adds the prompts of an unzipped claude.ai export. |
 | `--chatgpt-export <folder>` | Adds the prompts of an unzipped ChatGPT export. |
@@ -145,7 +146,7 @@ The folder holds the upload token of your story. Without the token, the next run
 
 ### Does my code leave my machine?
 
-No. Apart from the quotes, the common words and the file names, the skill uploads no prompt text, no code, no file path and no project name.
+No. Apart from the quotes, the top words, the file names and the MCP names, the skill uploads no prompt text, no code, no file path and no project name.
 
 ### Why do my Claude Code sessions cover only about 30 days?
 
@@ -173,4 +174,4 @@ Bug reports and pull requests are welcome. Read [CONTRIBUTING.md](CONTRIBUTING.m
 
 ## License
 
-[MIT](LICENSE). The word lists in `skills/wrapped/words/` and the key prefixes of the quote scrub come from other projects, under their own licences. [`THIRD_PARTY_NOTICES`](skills/wrapped/THIRD_PARTY_NOTICES) holds each one.
+[MIT](LICENSE). The key prefixes of the quote scrub come from another project, under its own licence. [`THIRD_PARTY_NOTICES`](skills/wrapped/THIRD_PARTY_NOTICES) holds it.

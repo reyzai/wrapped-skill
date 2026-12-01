@@ -136,8 +136,6 @@ const DROPPED_PROMPTS = [
   { name: 'a prompt with code', prompt: 'set const total = items.length;' },
   { name: 'a prompt with a code call', prompt: 'call getUser(id) again' },
   { name: 'a prompt with a pasted text', prompt: '[Pasted text #1 +20 lines] fix this' },
-  { name: 'a prompt over 80 characters', prompt: 'word '.repeat(17).trim() },
-  { name: 'a prompt over 80 code points', prompt: `${'go '.repeat(20)}${'😀'.repeat(21)}` },
   { name: 'a prompt with a mention', prompt: 'ask @dev about it' },
   { name: 'a prompt with a control character', prompt: 'ring the \u0007 bell' },
   { name: 'a prompt with a time', prompt: 'meet at 10:30 today' },
@@ -164,6 +162,7 @@ const ACCEPTED_PROMPTS = [
   'my name is Ged and I live at 12 Baker Street London',
   'WHY IS THIS BROKEN 🔥🔥',
   'Make the tests green',
+  'please run the whole test suite again and tell me which of the checks still fail on this branch',
 ];
 
 for (const { name, secret } of SECRET_SHAPES) {
@@ -201,12 +200,6 @@ for (const prompt of ACCEPTED_PROMPTS) {
     assert.equal(scrubQuote(prompt), prompt);
   });
 }
-
-test('counts the length in code points, as the schema does', () => {
-  const prompt = `${'go '.repeat(20)}${'😀'.repeat(20)}`;
-
-  assert.equal(scrubQuote(prompt), prompt);
-});
 
 test('keeps a masked quote unchanged when it scrubs it again', () => {
   const quote = scrubQuote('mail dev@example.com from src/cart.ts');

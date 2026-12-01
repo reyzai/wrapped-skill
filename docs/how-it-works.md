@@ -28,62 +28,73 @@ node skills/wrapped/scripts/build-profile.mjs --output profile.json
 - The script reads each file line by line, and a compressed file as a stream. It skips a line longer than 32 MiB, and the rest of a broken compressed file.
 - The script skips a file or a folder that it cannot read, and a record with a time outside the years 2000 to 9998. The site refuses a day with a year of more than four digits, and a time zone can move a day into the next year. A linked file or folder counts as its target.
 - Every failure prints one line on stderr and exits with code 1. A line never quotes a saved file, because `uploads.json` holds upload tokens.
-- The script holds one entry for each active day, at most 1000 names for each name list and one count for each word of the common word list. For a Claude Code project, it holds the paths of its transcripts. For a Claude Code session, it holds one entry for each assistant message and each tool call, and one run of activity for each idle gap and each transcript file. For a Codex thread, it holds one run of activity for each idle gap. It holds one id for each session in each `history.jsonl`, one path for each archived Codex thread, one path for each Cowork session, and one count for each distinct slash command name of `history.jsonl`, at most 1000. It walks the Codex session folders one folder at a time, so it never holds the paths of the whole Codex history. It reads a chat export as a stream and holds one conversation at a time, at most 64 MiB of it, as bytes, as text and as parsed JSON.
+- The script holds one entry for each active day. Each other list that grows with the history has a bound. Past the bound, a new entry evicts an entry with the lowest count, the oldest of them first, as the Space-Saving method keeps the most frequent items of a stream. So a name that a developer types often late in the history still gets in. `bounded-counter.mjs` holds the eviction.
+  - 100 000 names for each name list, `MAX_DISTINCT_NAMES`. A name holds at most 100 characters, so a full name list holds about 20 MB.
+  - 100 000 words, `MAX_DISTINCT_WORDS`, of at most 100 characters each, `MAX_WORD_LENGTH`.
+  - 100 000 prompt keys for `repeatedPrompts`, `MAX_DISTINCT_PROMPTS`, and 100 000 quote candidates, `MAX_POOLED_PROMPTS`. A candidate keeps at most 20 spellings, `MAX_SPELLINGS_PER_PROMPT`. The 1000 newest prompts, `MAX_NEWEST_PROMPTS`, stay apart from the pool, so an eviction never drops a recent prompt.
+  - 100 000 MCP tool call ids over all Codex rollouts, `MAX_MCP_TOOL_CALL_IDS`.
+- A new entry starts at its own count. Space-Saving gives it the evicted count plus one instead, but that count can pass the true count. So no count is too high, and an entry that gets in late can count less than it should. An evicted name leaves `distinctNames`, but its uses stay in `uses`.
+- For a Claude Code project, it holds the paths of its transcripts. For a Claude Code session, it holds one entry for each assistant message and each tool call, and one run of activity for each idle gap and each transcript file. For a Codex thread, it holds one run of activity for each idle gap. It holds one id for each session in each `history.jsonl`, one path for each archived Codex thread, and one path for each Cowork session. It walks the Codex session folders one folder at a time, so it never holds the paths of the whole Codex history. It reads a chat export as a stream and holds one conversation at a time, at most 64 MiB of it, as bytes, as text and as parsed JSON.
 - Skill and command names upload as the developer typed them. A name that does not match the schema pattern never uploads.
-- A command of `history.jsonl` counts only when it is a built-in command of Claude Code or a transcript shows it as a typed command. A name with a key prefix or a long hex run never counts. Thus a stray slash before a value, as in `/hunter2`, never uploads.
+- An MCP tool name uploads as `<server>__<tool>`, the form of a Claude Code tool name. `mcpServers` ranks the same calls by server. A server name is the name that the developer gave the server, so it can hold a company or project name. A server or tool name that looks like a key, an IP address or a host never uploads. The file name rules below give that test.
+- A slash command counts only when it is a built-in command of Claude Code or a transcript shows it as a typed command. A slash command whose name any agent shows as a skill never counts as a command. A name with a key prefix or a long hex run never counts. Thus a stray slash before a value, as in `/hunter2`, never uploads.
 - Shell command names and file names follow the rules in "Shell commands and edited files" below.
 - A model name uploads only when it starts with the prefix of a known vendor: `claude-` (Anthropic), or `gpt-`, `chatgpt-`, `codex-` or `o` and a digit, such as `o3` (OpenAI). Every other name, such as a custom deployment, counts under the one name `other`. The schema holds the same rule.
 
 ### What the numbers count
 
-Each agent has its own block in the payload: `claudeCode` and `codex`. The block is the mark of the agent, so each model, skill, command, shell command and file name belongs to the agent of its block. Each chat export has its own block too: `claudeChat` for claude.ai and `chatGpt` for ChatGPT.
+Each agent has its own block in the payload: `claudeCode` and `codex`. A block holds the prompts, the sessions, the tokens, the active hours, the stops and the agent phrases of its agent. Each chat export has its own block too: `claudeChat` for claude.ai and `chatGpt` for ChatGPT.
+
+The counts of the person sit at the top level, over every session of every agent: `repeatedPrompts`, the `promptsWith…` counts, `topWords`, `skills`, `commands`, `typedShellCommands`, `models`, `editedFiles`, `mcpTools`, `mcpServers` and the uploaded `quotes`. Each ranking comes from the full counts of all agents, merged, never from the top names of each agent. A prompt typed in Claude Code and again in Codex counts as a repeat. A chat export feeds none of them.
 
 - An agent block is in the payload when its agent has at least one record. The schema needs at least one agent block. A chat export alone makes no profile.
 - A chat block is in the payload when its flag is set and the export holds at least one user message.
-- Every session counts toward `sessions`, `tokens` and the other transcript numbers. A prompt counts only when a person typed it. A programmatic session, which a program such as an SDK or another agent started, gives no prompts from its transcript. Two markers name it:
-  - Claude Code: an `entrypoint` that starts with `sdk-`, which the Agent SDK and print mode (`claude -p`) write.
+- Every session counts toward `sessions`, `tokens` and the other transcript numbers. Each count of the person comes only from what a person did: the prompts, the quotes, the skills, the commands, the models, the edited files, the MCP tools, the stops and the agent phrases. A programmatic session, which a program such as an SDK or another agent started, feeds none of them. A program picks its model and its tools, so they are no choice of the person. Two markers name it:
+  - Claude Code: an `entrypoint` that starts with `sdk-`, which the Agent SDK and print mode (`claude -p`) write on each record.
   - Codex: the `originator` of the first `session_meta` record is `codex_exec`, `codex_mcp_server`, `codex_sdk_…`, `codex-app-server-sdk` or `Claude Code`. Every app-server client writes the same source, `vscode`. So only the originator marks a programmatic session. Every other originator is a person's, such as `codex-tui`, `Codex Desktop`, `codex_vscode`, `codex_work_desktop` or the `codex_cli_rs` of an old CLI.
 - The top-level `activeDays` counts the local days with a prompt to any agent or chat app. A day with prompts to more than one counts once.
 
 #### Claude Code
 
 - Two sources feed the block. Each group of numbers carries the period of its source.
-- `history.jsonl` gives `prompts`, `activeDays`, `promptsByHour`, `promptsByWeekday`, `commands`, `typedShellCommands`, `repeatedPrompts`, the `promptsWith…` counts and `topWords`. `promptHistoryPeriod` covers them.
-- The CLI writes each prompt in `history.jsonl`, with its `sessionId`. The Code tab and Cowork of Claude Desktop write none there. So a session that `history.jsonl` does not hold gives its prompts from its transcript, and they feed the same numbers. No prompt counts twice.
+- `history.jsonl` gives `prompts`, `activeDays`, `promptsByHour` and `promptsByWeekday`. `promptHistoryPeriod` covers them. It also feeds the commands, the typed shell commands, the prompt counts and the top words of the person.
+- The CLI writes each prompt in `history.jsonl`, with its `sessionId`. The Code tab and Cowork of Claude Desktop write none there. So a session that `history.jsonl` does not hold gives its prompts and its typed slash commands from its transcript, and they feed the same numbers and the quote candidates. No prompt counts twice. `history.jsonl` keeps more than the transcripts, which Claude Code deletes after 30 days, so a session that it holds takes its prompts from there only.
 - A transcript prompt is a user record of the main thread with typed text. A meta record, a tool result, a compact summary and an interrupt are none. The script drops the injected tags before the text, such as bash mode output or a task notification. A slash command keeps its arguments, so the prompt rules below judge it as a line of `history.jsonl`. A bash mode record starts with `<bash-input>`. It reads as its line of `history.jsonl`: a `!` and the command.
 - `promptsByHour` and `promptsByWeekday` use the local time zone of the machine. A local day starts at midnight. `promptsByWeekday` holds seven counts, Monday first.
-- The transcripts give `sessions`, `activeHours`, `longestSessionHours`, `tokens`, `skills`, `models`, `editedFiles`, `stops` and `agentPhrases`. `transcriptPeriod` covers them.
+- The transcripts give `sessions`, `activeHours`, `longestSessionHours`, `tokens`, `stops` and `agentPhrases`. `transcriptPeriod` covers them. They also feed the skills, the models, the edited files and the MCP tools of the person.
 - A prompt is a typed line. A slash command with text after it counts as a command and as a prompt. A bare slash command, such as `/clear`, counts as a command only. Bash mode input (`!`) and a bare `exit` or `quit`, in any case, count as neither. The commands of bash mode input count toward `typedShellCommands`.
-- A skill use is a slash command that the developer typed and that starts a skill. A transcript shows it as a command record in the main thread, followed by a meta record that starts with `Base directory for this skill`.
-- A skill that the agent starts through its Skill tool does not count. Its meta record follows the tool result, not a command record. Before schema `1.5.0`, the script counted it too.
-- A slash command whose name the transcripts show as a skill, typed or started by the agent, never counts as a command.
+- A skill counts each run. A typed run is a slash command that starts a skill. A transcript shows it as a command record in the main thread, followed by a meta record that starts with `Base directory for this skill`. An agent run is a `Skill` tool call, in the main thread or in a subagent. The meta record of an agent run follows its tool result, not a command record, so one run never counts twice. A tool call that a forked subagent copies counts once, by its id. A typed run that a forked subagent copies counts once, by the `uuid` of its meta record. From schema `1.5.0` to `1.9.0`, only typed runs counted.
+- An MCP tool call is a tool call whose name is `mcp__<server>__<tool>`, in the main thread or in a subagent. The server is the text up to the next `__`.
 - A model use is one assistant message. The ranking holds the `model` of each message, counted once.
-- A repeated prompt is a prompt that repeats an earlier prompt word for word. Case and runs of white space do not count as a difference. The script remembers 100 000 distinct prompts, as hashes.
+- A repeated prompt is a prompt that repeats an earlier prompt. Case, Turkish letters typed as ASCII (`çok` and `cok`), runs of white space, the punctuation at either end and a run of three or more of one letter (`okkkk`) do not count as a difference. A run of two letters stays, so `good` and `commit` keep theirs. The script remembers 100 000 distinct prompts, as hashes.
 - The `uses` of a repeated quote count the same prompts as `repeatedPrompts` does.
-- The phrase counts below cover each language of the Reyz landing page: English, Turkish, German, French, Italian and Portuguese. `skills/wrapped/scripts/phrases.mjs` holds the phrases. To add a language, add its phrases to each list there.
-- `promptsWithPlease` counts prompts that hold "please", "pls" or "plz", or the same word in another language, such as "bitte", "s'il te plaît", "per favore", "por favor" or "lütfen". `promptsWithThanks` counts prompts that hold "thanks", "thank you" or "thx", or "danke", "merci", "grazie", "obrigado" or "teşekkürler".
-- `promptsWithSwearWord` counts prompts that hold a word of a fixed list. The English list starts from George Carlin's seven words (1972), with their common inflections. The appendix to FCC v. Pacifica Foundation (1978) lists them. It adds common words such as "bullshit", "crap", "damn", "asshole", "bitch" and "bastard", and short forms such as "wtf", "ffs" and "stfu".
-- Turkish is the best supported language after English, because we expect the most users there after English. Its list is the largest after English. It holds the stems with their endings, such as `siktir`, `siktiğimin`, `sikeyim` and `amına koyayım`. It holds the spellings without Turkish letters, such as `amina` and `sktr`, and short forms such as `amk` and `aq`. A stem needs one of its endings, so a word such as `sikke` does not count. The stem `sik` takes only the dotted `i`, because `sık` (often) and `sıktı` (it bored me) are common words. The script folds `I` to `ı` for the Turkish words, so `SIK SIK` in capitals stays `sık sık`. In capitals, only the dotted `İ` marks `sik`, as a Turkish keyboard writes it.
-- Each other language has a short list of its common swear words and short forms, such as "Scheiße", "Hurensohn", "putain", "ptn", "cazzo", "porco dio", "porra" and "pqp".
-- A list leaves out a word that is also a common word, such as `con`, `Mist`, `got`, `pic`, `amin`, `mk` or `dick`. It also leaves out slurs and mild insults, such as `salak` or `aptal`.
-- A phrase matches only as whole words, in any case. The script first joins each accent to its letter (NFC) and lowers the case. It maps the Turkish `İ` to `i`, and a phrase accepts `i` for `ı`, so `ANANI SİKEYİM` counts.
+- `promptsWithPlease`, `promptsWithThanks` and `promptsWithSwearWord` count the prompts that hold at least one word that the agent marked as "please", "thanks" or a swear word. A prompt with two marked words of one kind counts once. With no mark, each count is 0. "Word marks" below gives the rules.
 - `topWords` holds the ten words that the developer typed most often in prompts, by uses and then by word. "Top words" below gives the rules.
 - An interrupt is a user stop of a running turn. Claude Code writes it as the text `[Request interrupted by user]`, with ` for tool use` when the stop ends a tool call.
 - A rejection is a tool call that the user denied. Claude Code answers it with an error result. The result starts with `The user doesn't want to proceed with this tool use` or `The user doesn't want to take this action`.
 - A denial by the auto mode classifier or a safety check starts with `Permission for this`. It is not a rejection.
 - A rejection ends the turn with an interrupt record too. That record counts as the rejection only, so one denial counts once.
 - `stops.worstDay` is the local day with the most interrupts and rejections. A tie gives the earliest day.
+- The agent phrases are fixed patterns in `skills/wrapped/scripts/phrases.mjs`, in each language of the Reyz landing page: English, Turkish, German, French, Italian and Portuguese. The agent never reads the replies, so it marks no phrase. Each phrase is a fixed meme, so a pattern finds it. A phrase matches only as whole words, in any case, after NFKC.
 - `agentPhrases.absolutelyRight` counts assistant messages that hold "You're absolutely right" or "You are absolutely right", or the same phrase in another language, such as "Du hast völlig recht", "Vous avez tout à fait raison", "Hai perfettamente ragione", "Você tem toda a razão" or "Kesinlikle haklısınız". The agent writes in the language of the developer.
 - `agentPhrases.apologies` counts assistant messages that hold "I apologize", "I apologise", "my apologies" or "sorry", or an apology in another language, such as "Entschuldigung", "désolé", "mi dispiace", "desculpe" or "özür dilerim".
 - Each assistant message counts once for each phrase.
 - Stops and agent phrases come from the main thread only. Subagent records do not count. A copied record counts once.
+- Claude Desktop runs the Code tab and Cowork sessions in Claude Code, so their transcripts feed the same numbers.
 
 #### Codex
 
 The Codex numbers have the Claude Code definitions. Only the records differ.
 
-- `history.jsonl` gives `prompts`, `activeDays`, `promptsByHour`, `promptsByWeekday` and `typedShellCommands`. `promptHistoryPeriod` covers them. Each record holds `text` and `ts`, in seconds. The rules for a prompt are the Claude Code rules.
-- The session files, `sessions/YYYY/MM/DD/rollout-*.jsonl`, give `sessions`, `activeHours`, `longestSessionHours`, `tokens`, `models` and `editedFiles`. `transcriptPeriod` covers them.
+- `history.jsonl` gives `prompts`, `activeDays`, `promptsByHour` and `promptsByWeekday`. `promptHistoryPeriod` covers them. Each record holds `text` and `ts`, in seconds. The rules for a prompt are the Claude Code rules. Each prompt also feeds the prompt counts, the top words, the typed shell commands and the quote candidates of the person. A Codex `history.jsonl` keeps no paste, so its prompts carry no attachment.
+- The session files, `sessions/YYYY/MM/DD/rollout-*.jsonl`, give `sessions`, `activeHours`, `longestSessionHours`, `tokens`, `stops` and `agentPhrases`. `transcriptPeriod` covers them. They also feed the skills, the models, the edited files and the MCP tools of the person.
+- A skill run is a `$name` mention in a prompt. Codex then adds the text of the skill as a user message `response_item` whose text starts with `<skill>` and `<name>`. Each such block of a person's root thread counts once. A subagent thread, a programmatic thread and the copy of a fork give none. When the agent reads a `SKILL.md` with a shell command on its own, no record marks it, so that run does not count.
+- An MCP tool call is an `item_completed` record with a `McpToolCall` item, or an `mcp_tool_call_end` record. Each names its server and its tool. A call counts once by its id, `item.id` or `call_id`. The Codex source sets the `call_id` of the legacy end record to the `id` of the item. The ids span every rollout, so a fork that copies a call of its parent counts it once, also a fork with no end of its copy. Every thread of a person counts, subagents too. A programmatic thread gives no MCP call, no edited file and no model.
+- An interrupt is an `event_msg` record `turn_aborted` with the reason `interrupted`. Another reason, such as `replaced`, is no stop.
+- A rejection is a tool output, `function_call_output` or `custom_tool_call_output`, that is exactly `exec command rejected by user` or `patch rejected by user`. Codex writes these when the developer denies an approval for a command or an edit. The Codex source writes the same `rejected by user` error for some failures that no person caused. It rewrites only that exact text into the two answers above. So a bare `rejected by user` does not count, and a denial with other text, such as the reason that the developer typed, does not count either. A denial does not end the turn, so it is no interrupt too.
+- `agentPhrases` counts the `event_msg` records `agent_message`. Each message is one record, so it counts once.
+- Stops, agent phrases and skills come from the records of a person's root thread, the threads whose prompts count. A subagent thread, the copy of a fork and a programmatic thread, such as one of `codex exec`, give none. No person typed, stopped or read there.
+- A thread that `history.jsonl` does not hold gives its quote candidates from its `user_message` records. A prompt with `images` or `local_images` carries an attachment, so it is no quote.
 - Codex compresses a session file that is idle for 7 days to `rollout-*.jsonl.zst`, one zstd frame. While it changes the form, both files can exist. The script then reads the plain file only, as Codex does.
 - The Codex app archives a thread. It moves the session file, with no day folders, to `archived_sessions/`. A thread that shows in both folders counts once, by its plain file name. A plain file wins over a compressed one, in either folder, so a Node.js with no zstd reader still reads it.
 - The CLI writes each prompt in `history.jsonl`, with its `session_id`. The Codex app writes few prompts there. So a thread that `history.jsonl` does not hold gives its prompts from its `user_message` records, and its `!` commands from its `user_shell` command items. "Shell commands and edited files" below gives the rule. A fork gives only the records after the end of its copy, and a subagent thread gives none. The script drops the injected tags before the text, as for Claude Code.
@@ -117,7 +128,7 @@ A chat block holds the prompt numbers: `promptHistoryPeriod`, `prompts`, `active
 
 `schema/profile.schema.json` defines the payload. Its `$id` and the `schemaVersion` field hold the same version.
 
-- Each new field needs a new version in the `$id`, such as `1.1.0`. The quotes and the counts of stops, phrases and words came in `1.3.0`. The top words and the active hours came in `1.4.0`. The count of typed skills only, the shell commands and the edited files came in `1.5.0`. The Turkish letters in a top word, and the phrase counts in six languages, came in `1.6.0`. The prompts on each weekday, `promptsByWeekday`, came in `1.7.0`. The chat blocks, `claudeChat` and `chatGpt`, came in `1.8.0`. The typed shell commands, `typedShellCommands`, came in `1.9.0`. From `1.9.0`, the script no longer writes `shellCommands`, the commands that the agent ran. The reply token estimate, `estimatedOutputTokens`, and the claude.ai `skills` came in `1.9.0`.
+- Each new field needs a new version in the `$id`, such as `1.1.0`. The quotes and the counts of stops, phrases and words came in `1.3.0`. The top words and the active hours came in `1.4.0`. The count of typed skills only, the shell commands and the edited files came in `1.5.0`. The Turkish letters in a top word, and the phrase counts in six languages, came in `1.6.0`. The prompts on each weekday, `promptsByWeekday`, came in `1.7.0`. The chat blocks, `claudeChat` and `chatGpt`, came in `1.8.0`. The typed shell commands, `typedShellCommands`, came in `1.9.0`. From `1.9.0`, the script no longer writes `shellCommands`, the commands that the agent ran. The reply token estimate, `estimatedOutputTokens`, and the claude.ai `skills` came in `1.9.0`. In `1.10.0`, the top-level `quotes` holds `repeated` and `recent`. `recent` holds the newest prompts typed once, and it replaces `frustrated`, which stays valid in the Claude Code block only. A quote holds at most 1000 characters. The `uses` of a repeated quote can add up the spellings that the agent grouped, and `repeatedPrompts` uses the wider key. In `1.10.0`, the counts of the person moved from the agent blocks to the top level and count every agent: the prompt counts, `topWords`, `quotes`, `skills`, `commands`, `typedShellCommands`, `models` and `editedFiles`. `mcpTools` and `mcpServers` are new there. `skills` counts agent runs too. The Codex block gained `stops` and `agentPhrases`. A top word is any word that the agent does not mark as a filler word, in any script and of up to 100 characters. The agent marks the words of the three `promptsWith…` counts. A name list keeps 100 000 names, not 1000.
 - A new field in a minor version is optional, so an older payload stays valid.
 - Until launch, our own site is the only reader. So a field that becomes optional, such as `claudeCode` in `1.2.0`, is a minor version. So is a field that changes meaning, such as `skills` in `1.5.0`. After launch, each of them needs a new major version.
 - In the new schema, the `schemaVersion` `const` becomes an `enum` of every accepted version.
@@ -143,34 +154,44 @@ On the same machine, the Codex CLI history held 91 MB of session files and went 
 
 #### Codex
 
-- Commands. Codex CLI keeps typed slash commands in memory only, so `history.jsonl` holds none. The Codex block has no `commands`.
-- Skills. The agent loads a skill when it reads the `SKILL.md` file with a shell command, so the session files mark no skill use. A typed `$skill` mention is prompt text, and no record that marks a typed skill has been seen in real history yet. The Codex block has no `skills`.
+- Commands. Codex CLI keeps typed slash commands in memory only, so `history.jsonl` holds none. Only Claude Code feeds `commands`.
+- Skills that the agent loads on its own. The agent then reads the `SKILL.md` file with a shell command, and no record marks it. Only a `$name` mention of the developer writes a `<skill>` block.
 - Cache writes on a ChatGPT sign-in. Codex CLI writes `cache_write_input_tokens`, but the server reports it as 0 for ChatGPT accounts. Older versions of Codex CLI do not write the field at all. The script then reports 0 cache writes.
-- Prompts of `codex exec`, an SDK or another agent. A program wrote them, so they do not count. Their sessions and tokens count.
+- Prompts of `codex exec`, an SDK or another agent. A program wrote them, so they do not count, and neither do their models, edited files and MCP calls. Their sessions and tokens count.
 - File changes and typed `!` commands in another record. The script reads the `item_completed` records of a file change and of a `user_shell` command. A version that writes them in another record gives no edited file, and no typed command from a session file.
 - Compressed session files on a Node.js older than 22.15, or on 23.0 to 23.7. That Node.js has no zstd reader.
 - Exact tokens of each response. Newer versions of Codex CLI also write a `token_usage_record` for each response. On the first machine we measured, the sum of those records was at most 1.3 % more than the last running total of a thread. The script reads only the running total, because each version of Codex CLI writes it.
 
 ## Pick the quotes
 
-The story quotes a few Claude Code prompts. The Codex CLI history gives no quotes yet. The quotes reach the site before the developer sees the story. Thus the scrub in the script is the only safeguard. The flow has two steps.
+The story quotes a few prompts of Claude Code or Codex. The quotes reach the site before the developer sees the story. Thus the scrub in the script is the only safeguard. The flow has two steps.
 
-1. `--sample` reads the Claude Code `history.jsonl` only. It prints at most 20 numbered candidates. They are the 10 most repeated prompts and the 10 newest frustrated prompts.
+1. `--sample` reads the same prompts as the counts: each `history.jsonl`, the Claude Code transcripts of the sessions that it lacks, the Cowork transcripts and the Codex threads that it lacks. A prompt typed in both agents adds up its uses. It streams each file line by line. It prints numbered candidates in three groups.
+   - `Repeated prompts`: each prompt typed two or more times, by uses, with no cap. The story claims the "most" repeated prompt, so the agent must see them all.
+   - `Recent prompts`: the 10 newest prompts typed once.
+   - `Short prompts typed once`: the other prompts of at most 3 words that were typed once. The spelling variants of a repeated prompt, such as `oki` beside `ok`, are here.
+   - `Most used words`: the words of "Word marks" below, with their own numbers.
 2. `--sample` also saves the candidates in `reyz-wrapped/sample.json` in the user config folder. Only the owner can read the file.
-3. The agent picks candidates by number, as in `--upload --pick 2,5,11`.
-4. The upload reads the history again and makes a new sample. A pick uploads only when its text is in the new sample. Its kind and its `uses` come from the new sample.
+3. The agent groups the candidates that mean the same, and picks candidates by number, as in `--upload --group 1,4,9 --pick 1,2,5`.
+4. The upload reads the history again and makes a new sample. It maps each number through the repeat key that the saved sample holds for it. A pick uploads only when its key is in the new sample. Its kind, its text and its `uses` come from the new sample. So a pick still finds its prompt when the most used spelling changes.
 5. The upload sends at most 5 quotes of each kind. Then it deletes the sample file.
 
 ```sh
 node skills/wrapped/scripts/build-profile.mjs --sample
-node skills/wrapped/scripts/build-profile.mjs --upload --pick 2,5,11
+node skills/wrapped/scripts/build-profile.mjs --upload --group 1,4,9 --pick 1,2,5
 ```
 
-- The saved sample only maps each number to the text that the agent saw. The script trusts nothing else in it. Thus an edited sample file uploads nothing new.
+- The saved sample only maps each number to the key of the candidate that the agent saw. The script trusts nothing else in it. Thus an edited sample file uploads nothing new.
 - A pick whose text is not in the new sample does not upload. The script names it on stderr.
 - `--pick` takes numbers only. The script refuses a number past the sample, a number picked twice and more than 5 quotes of a kind.
-- A frustrated prompt holds a swear word, a run of `!` or `?`, or at least four capital letters and no lower-case letter.
-- A candidate is a typed prompt. A slash command, bash mode input, a bare `exit` or `quit` and a prompt with pasted contents never become a candidate.
+- `--group` takes numbers in the same form, and the flag repeats. A group is one repeated prompt. Its `uses` add up the uses of its members in the new sample, and it shows the member with the most uses, the newest on a tie. A pick of any number of a group picks the group. A member that the new sample lacks adds nothing, and the script names it on stderr. Two numbers with one key in a group count once. The script refuses a number in two groups, and a pick of a short prompt outside a group.
+- The deterministic key cannot tell that `oki` and `okay` mean `ok`. So the agent groups them by meaning. `repeatedPrompts` counts by the key only, so it never holds the groups of the agent.
+- A repeated prompt shows its most used spelling, the newest on a tie.
+- The first group ranks by uses only. It has no length cap and no word check.
+- The script keeps every prompt in the second group. The agent skips a recent prompt that holds only filler words, such as `tamam`, because only the agent can tell a filler word in any language.
+- The upload sends the quotes in the top-level `quotes` of the payload, the second group under its `recent` key. Up to schema `1.9.0`, the quotes sat in the Claude Code block, with the second group under `frustrated`.
+- A candidate is a typed prompt. A slash command, bash mode input, a bare `exit` or `quit` and a prompt with pasted contents never become a candidate. A prompt with pasted contents still counts as a use of its text.
+- A transcript has no paste marker. A message with an image or a document block counts as pasted contents. A pasted text joins the typed text of the message, so the script cannot tell it apart. The scrub drops a paste of more than one line.
 
 ### The scrub
 
@@ -189,11 +210,11 @@ node skills/wrapped/scripts/build-profile.mjs --upload --pick 2,5,11
 10. Mask URLs as `[url]`, emails as `[email]` and IP addresses as `[ip]`. Mask paths and file names as `[path]`, and runs of 7 or more digits as `[number]`.
    A path is a POSIX path, a `~` path, a Windows path or a relative path. A bare file name such as `cart.ts` and a host name count too.
 11. Drop the result when a mask has a letter, a digit or a sign beside it, as in `DE[number]`. Also drop it when a mask is present and any other digit remains, as in `card [number] exp 12 27`.
-12. Drop the result when it is longer than 80 code points. Also drop it when it holds code punctuation, a word directly before `(`, a control character, an `@`, a slash or a backslash.
+12. Drop the result when it holds code punctuation, a word directly before `(`, a control character, an `@`, a slash or a backslash.
 13. Drop the result when it holds a token of 20 or more characters, or a hex run of 16 or more.
 14. Drop the result when it holds a token of 6 or more characters that mixes letters and digits. Also drop it for a token of 16 or more characters with a symbol or an inner capital.
 
-The schema refuses a quote over 80 code points. It also refuses a control or format character, and an `@`, a slash, a backslash or their fullwidth forms. Thus the site refuses an unmasked email, URL or path too.
+A quote holds at most 1 000 characters, as step 1 says. A mask can be longer than the text that it hides, so the scrub drops a masked quote of more than 1 000 characters too. The schema holds the same cap. The schema refuses a control or format character, and an `@`, a slash, a backslash or their fullwidth forms. Thus the site refuses an unmasked email, URL or path too.
 
 `skills/wrapped/THIRD_PARTY_NOTICES` holds the gitleaks MIT licence.
 
@@ -202,13 +223,13 @@ The schema refuses a quote over 80 code points. It also refuses a control or for
 | Gap | Mitigation |
 | --- | --- |
 | The script holds 18 key prefixes. gitleaks holds over 200 rules. | The other drop steps catch most secrets with no known prefix. |
-| A secret of letters only, shorter than 20 characters and with no password word beside it, passes. | The agent skips anything private. A quote is at most 80 code points. |
+| A secret of letters only, shorter than 20 characters and with no password word beside it, passes. | The agent skips anything private. |
 | The code check is a heuristic. Code with no punctuation that it knows passes. | The agent skips quotes with code. A quote is one line. |
 | A name of a person, a place, a company, a project or an address passes. | The agent skips quotes with names. File names and host names are masked. |
 | A secret split over two prompts passes. | Each quote is one prompt of one line. |
 | The scrub drops many harmless prompts, such as `make the tests pass`, and masks words such as `and/or`. | None needed. The scrub prefers to drop. |
-| The swear words and the password words cover only English, German, French, Italian, Portuguese, Turkish and some Spanish. | None for the count. The agent skips private quotes. |
-| A phrase list holds the common forms only. A rare form, a typo or a masked form such as `s.ktir` does not count. | None needed. Each count is an estimate. A native speaker checks each list. |
+| The password words cover only English, German, French, Italian, Portuguese, Turkish and some Spanish. | The agent skips private quotes. |
+| An agent phrase list holds the common forms only. A rare form or a typo does not count. | None needed. Each count is an estimate. A native speaker checks each list. |
 
 ## Active hours
 
@@ -234,45 +255,49 @@ Each agent block holds `activeHours` and `longestSessionHours`. Both come from t
 
 ## Top words
 
-`skills/wrapped/scripts/top-words.mjs` counts the words of each Claude Code prompt in `history.jsonl`. The Codex CLI block has no top words yet.
+`skills/wrapped/scripts/top-words.mjs` counts the words of each prompt of every agent: the lines of each `history.jsonl`, and the typed prompts of each session or thread that `history.jsonl` does not hold. A chat export feeds no top words.
 
 1. Skip a bare slash command, bash mode input and a bare `exit` or `quit`, as the prompt count does.
 2. Skip each paste marker, such as `[Pasted text #1 +10 lines]` or `[Image #2]`.
-3. Split the rest at white space. Apply NFKC and lower case to each token. The Turkish `İ` becomes `i`. A token of three letters or more with `I` tries both `i` and the Turkish `ı`, so `ÇALIŞTIR` counts as `çalıştır`. A shorter token keeps `i`, so the English `I` or `IN` never becomes a Turkish word. Remove the opening punctuation before it and the closing punctuation after it, but not a slash, a backslash or an `@`.
+3. Split the rest at white space. Apply NFKC and lower case to each token. The Turkish `İ` becomes `i`. Turkish writes the capital of `ı` as `I`, so a token with another Turkish letter, `ç`, `ğ`, `ö`, `ş`, `ü` or `İ`, folds `I` to `ı`: `ÇALIŞTIR` counts as `çalıştır`. Any other token folds `I` to `i`. Remove the opening punctuation before it and the closing punctuation after it, but not a slash, a backslash or an `@`.
 4. Count the token only when it is a countable word. A slash command name, a path, a URL or an email never is, because the slash or the `@` stays in the token.
 5. Upload the ten words with the most uses. A tie gives the first word in alphabetical order.
 
-A countable word passes four checks:
+A countable word passes two checks:
 
-- The English common word list holds it. Or the Turkish common word list holds it, and the prompt is Turkish.
-- It holds only the letters a to z, ç, ğ, ı, ö, ş and ü, and at most 15 of them. The schema holds the same pattern and cap. The Turkish letters came in `1.6.0`.
-- Neither stop word list holds it.
-- The quote scrub keeps it as it is. Thus a password word, such as `secret`, `token`, `pass` or `pin`, never counts.
+- It starts with a small or uncased letter of any script, and holds only letters and marks after it, such as the vowel signs of Devanagari. A digit, an apostrophe or a hyphen inside the token makes it no word. The schema holds the same pattern, with no length cap. The script stops at 100 characters, for the secret check below.
+- It is no secret word. A password word, such as `secret`, `token`, `pass`, `pin` or `şifre`, never counts. Neither does a hex run of 16 characters or more, which can be a key. A countable word holds no digit, so the other key shapes of the quote scrub cannot match it. The scrub drops a token of 20 characters or more, but a top word keeps that length, so `değiştirilebileceğini` counts.
 
-Some code words are in the Turkish list only, such as `dev`, `repo`, `web` and `online`. So a word that only the Turkish list holds counts only in a Turkish prompt. A prompt is Turkish when it holds a Turkish letter, `ç`, `ğ`, `ı`, `ö`, `ş`, `ü` or the capital `İ`, or a Turkish marker word. It is also Turkish when a capital token reads as a Turkish word with `ı`, such as `KAPI`, and not as an English word, such as `TIP` or `KIT`. The script decides for each prompt. A capital `I` alone never marks a Turkish prompt. A marker word is a frequent Turkish stop word that no English list holds, with no Turkish letter but `ı`, such as `ve`, `bu`, `bir`, `ile`, `gibi` or `nasıl`. `top-words.mjs` holds the 21 marker words. Other Turkish stop words, such as `az`, `ben`, `var` or `de`, also occur in English dev prompts, as in `az login` or `replace var`. So they do not mark a Turkish prompt.
+The script judges no word. Every countable word counts: a name of a person, a company, a place or a project, a word of any language, a filler word and a typo. The agent marks the filler words, and the top words leave them out. The consent text says so.
 
-The lists are in `skills/wrapped/words/`. A test keeps each file under 512 KiB, because the skill installs them.
+The counter keeps 100 000 distinct words. Past that bound, a new word evicts a word with the fewest uses, the oldest first. It runs the secret check on a word until the word counts once. Some password patterns take quadratic time on a long token, so a word of more than 100 characters does not count. No real word is that long. A full counter holds about 20 MB.
 
-- `common-words.txt` holds 11 109 common English words, 93 KB. It is a modified extract of [SCOWL](http://wordlist.aspell.net/) 2020.12.07: the words of size 10 and 20 of the `english-words`, `american-words` and `british-words` lists. The extract drops possessives and words with a character outside a to z. SCOWL and its VarCon spelling lists are under permissive licences. Its word sources at sizes 10 and 20, Moby Words II and Brian Kelk's UK English word list, are in the public domain.
-- `stop-words.txt` holds the 174 words of the [Snowball](https://snowballstem.org/algorithms/english/stop.txt) English stop word list, under the BSD 3-clause licence.
-- `common-words-tr.txt` holds 30 519 Turkish words of two letters or more, 262 KB. It is a modified extract of the lexicon of [Zemberek-NLP](https://github.com/ahmetaa/zemberek-nlp), under the Apache License 2.0. It holds the dictionary words with no proper noun, each verb as its stem, which is also its imperative, such as `düzelt` and `ekle`. It also holds the lower-case forms of the 10 000 most frequent words of a Turkish news corpus, except a name of a person or a place that the dictionary does not hold as a common word. Reyz added 108 coding words that the sources lack, such as `değiştir`, `çalıştır`, `kodu` and `testleri`.
-- `stop-words-tr.txt` holds the 467 Turkish stop words of [stopwords-iso](https://github.com/stopwords-iso/stopwords-tr), under the MIT licence, such as `ve`, `bir`, `için`, `neden` and `yine`.
+Up to schema `1.9.0`, a word counted only when a common English or Turkish word list held it.
 
-`skills/wrapped/THIRD_PARTY_NOTICES` holds each licence. It also names the source commits and the steps of each extract.
+### Word marks
 
-A word in another language than English or Turkish never counts, although the phrase counts cover more languages.
+The agent that runs the skill is an AI, so each language call is the agent's. The script counts, and never judges a word.
+
+1. `--sample` prints `Most used words`: the 2000 countable words with the most uses, by uses and then by word, each with its number and its uses. It saves the words in `sample.json` beside the quote candidates. A heavy user types about 35 000 distinct words, and the 2000 most used words hold each word typed often. `MAX_SAMPLED_WORDS` in `top-words.mjs` holds the bound.
+2. The agent marks words by their numbers, in any language: `--filler` for a stop word, a particle or a filler, `--swear`, `--please` and `--thanks`. A word whose meaning depends on the context, such as `sik` in Turkish typed in ASCII, is a swear word only when the agent judges that the developer most often means it as one.
+3. The upload reads the history again. It maps each number to its word through the saved sample, and counts the mark only when the new sample holds the word too. Thus an edited sample file adds no word. A number whose word the new sample lacks counts nothing, and the script names it on stderr.
+4. `topWords` leaves out the filler words, from the full counts. Each `promptsWith…` count is the number of prompts that hold at least one marked word of its kind.
+
+- A mark flag takes numbers in the form of `--pick`. The script refuses a number past the word list and a number named twice in one flag. One word can carry two marks.
+- With no mark flag, the three counts are 0 and the top words hold every countable word.
+- While it reads, the counter keeps one prompt count for each set of marked words that a prompt holds. So a prompt with two swear words counts once, and a marked word that the new sample lacks drops out after the read.
 
 ### Gaps of the top words
 
 | Gap | Mitigation |
 | --- | --- |
-| A common word that is also the name of a person, a company or a project passes, such as `bill`, `apple` or `atlas`. The proper names of SCOWL up to size 50 match 304 words of the list, such as `branch`, `case` and `best`. | The consent text says that common words that are also names can upload. The list holds no word that is only a name. |
-| A word in a language other than English or Turkish never counts. | None needed. The scene shows fewer words. |
-| A Turkish prompt with no Turkish letter and no marker word, such as `testleri duzelt` or `dev repo tam`, counts only its English words. | Most Turkish prompts hold a Turkish letter or a marker word such as `bu`, `ve` or `bir`. |
-| A German or French prompt with `ö`, `ü` or `ç` counts the words that only the Turkish list holds. | The script decides for each prompt, so only that prompt counts them. |
-| Turkish adds endings to a word, so `test`, `testi` and `testleri` count as three words. Only the forms that a list holds count. | The lists hold the frequent forms. The scene shows the form that the developer typed most. |
-| The Turkish list holds dictionary words that are also names, such as `deniz`, `toprak` or `umut`. | The consent text says that common words that are also names can upload. The list holds no word that is only a name. |
-| A word of a path with a space in it, or a word in a code span, counts. | It is a common English word. |
+| A name of a person, a company or a project can upload, such as `zorblax` or `acme`. | The consent text says so. The story shows the words before anyone shares the link. |
+| The agent can miss a filler word or a swear word, or mark a word that the developer meant in another sense. | The agent marks each word in the language of the developer. A word below the 2000 most used ones is too rare to change a top word. |
+| A swear word, a please or a thanks that the developer typed less often than the 2000th word counts nothing. | Each count is an estimate. |
+| A Turkish token in capitals with no other Turkish letter, such as `DOSYAYI`, counts as `dosyayi`, beside `dosyayı`. | Most Turkish capitals hold another Turkish letter. |
+| Turkish adds endings to a word, so `test`, `testi` and `testleri` count as three words. | The scene shows the form that the developer typed most. |
+| A word of a path with a space in it, or a word in a code span, counts. | The scrub drops a token that looks like a key. |
+| Past 100 000 distinct words, a new word evicts a rare word. A word that gets in late counts only its uses after it got in. | The ranking shows the ten most used words. A word typed often gets in and stays. |
 
 ## Shell commands and edited files
 
@@ -330,7 +355,7 @@ The runners are `brew`, `bun`, `bundle`, `cargo`, `deno`, `docker`, `dotnet`, `g
 | A host name with no known host label passes, such as `db.acme.conf`. | The consent text says that a file name can hold a project name. A file name holds no folder. |
 | A command after a heredoc with no delimiter line, or after a `case` statement, does not count. | None needed. The script prefers to drop. |
 | A custom command that no transcript shows does not count. Claude Code deletes transcripts after 30 days by default, so an older custom command drops, and so does a built-in command that the list misses. | The built-in commands always count. A new built-in command is one word in `build-profile.mjs`. |
-| A long history can edit more than 1000 different files. The counter then ignores each new name. | The ranking shows the ten most used names. A name with many uses usually comes before the bound. |
+| A long history can edit more than 100 000 different files. A new name then evicts a rare name, and a name that gets in late counts only its uses after it got in. | The ranking shows the ten most used names. A name used often gets in and stays. |
 | The Codex CLI fork rule and the copy of a subagent thread count as the tokens do. A fork from an older Codex CLI counts its whole file. | The same gap holds for the tokens. |
 
 ## Upload the profile

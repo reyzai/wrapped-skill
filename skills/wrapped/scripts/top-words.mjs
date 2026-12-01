@@ -1,13 +1,22 @@
-import { fileURLToPath } from 'node:url';
-
-import { readLines } from './history.mjs';
+import { BoundedCounter } from './bounded-counter.mjs';
 import { foldCase } from './phrases.mjs';
-import { scrubQuote } from './scrub-quote.mjs';
+import { parseSampleNumbers } from './quotes.mjs';
+import { isSecretWord } from './scrub-quote.mjs';
 
-// The schema holds the same caps and pattern.
+// The schema holds the same cap and pattern. A word starts with a small or uncased letter of any
+// script. A mark, such as a Devanagari vowel sign, may follow a letter.
 export const MAX_TOP_WORDS = 10;
-export const MAX_WORD_LENGTH = 15;
-export const WORD_PATTERN = /^[a-zçğıöşü]+$/u;
+export const WORD_PATTERN = /^[\p{Ll}\p{Lm}\p{Lo}][\p{Ll}\p{Lm}\p{Lo}\p{M}]*$/u;
+
+// The sample lists the most used words for the agent to mark. A heavy user types about 35 000
+// distinct words, and the 2000 most used words hold each word typed often.
+export const MAX_SAMPLED_WORDS = 2000;
+
+// Past this bound, a new word evicts a word with the fewest uses. The secret check runs patterns
+// that take quadratic time on a long token, so a word stops at 100 characters too. No real word is
+// that long, and a full counter holds about 20 MB.
+const MAX_DISTINCT_WORDS = 100_000;
+export const MAX_WORD_LENGTH = 100;
 
 // Claude Code writes a marker such as `[Pasted text #1 +10 lines]` or `[Image #2]` for each paste.
 // The bound on the marker keeps the scan linear on a line with no closing bracket.
@@ -16,138 +25,161 @@ const TOKEN_PATTERN = /\[(?:Pasted text|Image)\b[^\]]{0,40}\]|(\S+)/giu;
 // A slash, a backslash or an @ after a word marks a path or an email, which the quote scrub masks.
 // So they stay, and the token is no word. The lookahead takes them out of the closing punctuation,
 // because Node.js 18 cannot parse the `v` flag that a class difference needs.
-const EDGE_PUNCTUATION_PATTERN = /^[\p{Ps}\p{Pi}"']+|(?:(?![/\\@])[\p{Pe}\p{Pf}\p{Po}])+$/gu;
+const WORD_EDGE_PUNCTUATION_PATTERN = /^[\p{Ps}\p{Pi}"']+|(?:(?![/\\@])[\p{Pe}\p{Pf}\p{Po}])+$/gu;
 
-async function readWordList(fileName) {
-  const words = new Set();
-  const path = fileURLToPath(new URL(`../words/${fileName}`, import.meta.url));
+// English writes the capital `I` too, so only these letters mark a Turkish token.
+const TURKISH_LETTER_PATTERN = /[çğöşüÇĞÖŞÜİ]/u;
 
-  for await (const line of readLines(path)) {
-    words.add(line.trim());
-  }
+// Turkish writes the capital of `ı` as `I`, so a token with another Turkish letter folds `I` to
+// `ı`, as in `ÇALIŞTIR`. Any other token folds it to `i`.
+function toWord(token) {
+  const normalized = token.normalize('NFKC');
+  const smallI = TURKISH_LETTER_PATTERN.test(normalized) ? 'ı' : 'i';
 
-  return words;
+  return foldCase(normalized, smallI).replaceAll(WORD_EDGE_PUNCTUATION_PATTERN, '');
 }
 
-// A marker is a frequent Turkish stop word that no English list holds, with no Turkish letter but `ı`.
-export const TURKISH_MARKER_WORDS = new Set([
-  'ancak',
-  'aslında',
-  'ayrıca',
-  'bir',
-  'bu',
-  'bunu',
-  'daha',
-  'diye',
-  'gibi',
-  'hangi',
-  'ile',
-  'kadar',
-  'nasıl',
-  'neden',
-  'olarak',
-  'sadece',
-  'sonra',
-  've',
-  'yani',
-  'yine',
-  'zaten',
-]);
-
-// A word counts only when a common word list holds it, no stop word list does, and the quote scrub
-// keeps it as it is. Thus a name that is no common word never counts, and neither does a password
-// word.
-export async function readWordSets() {
-  const englishStopWords = await readWordList('stop-words.txt');
-  const turkishStopWords = await readWordList('stop-words-tr.txt');
-  const englishCommonWords = await readWordList('common-words.txt');
-  const turkishCommonWords = await readWordList('common-words-tr.txt');
-
-  const isCountable = (word) =>
-    WORD_PATTERN.test(word) &&
-    word.length <= MAX_WORD_LENGTH &&
-    !englishStopWords.has(word) &&
-    !turkishStopWords.has(word) &&
-    scrubQuote(word) === word;
-
-  return {
-    countableEnglishWords: new Set([...englishCommonWords].filter(isCountable)),
-    countableTurkishOnlyWords: new Set(
-      [...turkishCommonWords].filter((word) => isCountable(word) && !englishCommonWords.has(word)),
-    ),
-  };
+// Each token of the prompt gives one lower-case word. A paste marker gives no token.
+export function splitIntoWords(prompt) {
+  return [...prompt.matchAll(TOKEN_PATTERN)]
+    .filter(([, token]) => token !== undefined)
+    .map(([, token]) => toWord(token));
 }
 
-const MIN_DOTLESS_TOKEN_LENGTH = 3;
+// The kinds of word that the agent marks in the sample. A filler word, such as `ve` or `the`, leaves
+// the top words. Each other kind counts the prompts that hold at least one word of it.
+export const WORD_MARKS = ['filler', 'please', 'swear', 'thanks'];
 
-// English writes the capital `I` too, so only the capital `İ` marks a Turkish prompt.
-const TURKISH_LETTER_PATTERN = /[çğıöşüÇĞÖŞÜİ]/u;
+const NO_MARKED_WORDS = new Map();
 
-// The map holds at most one entry for each countable word, about 41 000.
+// A word counts unless it is a secret word. The script judges no word: the agent marks the fillers,
+// the swear words and the words of please and thanks in the sample. The counter keeps the prompt
+// count for each set of marked words that a prompt holds, so a prompt with two swear words counts
+// once, and a marked word that the new sample lacks drops out after the read.
 export class WordCounter {
-  #countableEnglishWords;
-  #countableTurkishOnlyWords;
-  #usesByWord = new Map();
+  #markedWordsByNumber;
+  #markedWords;
+  #promptsByMarkedWords = new Map();
+  #usesByWord = new BoundedCounter(MAX_DISTINCT_WORDS);
 
-  constructor({ countableEnglishWords, countableTurkishOnlyWords }) {
-    this.#countableEnglishWords = countableEnglishWords;
-    this.#countableTurkishOnlyWords = countableTurkishOnlyWords;
+  // `markedWordsByNumber` maps each mark to the numbers and the words of the saved sample.
+  constructor(markedWordsByNumber = NO_MARKED_WORDS) {
+    this.#markedWordsByNumber = markedWordsByNumber;
+    this.#markedWords = new Set(
+      [...markedWordsByNumber.values()].flatMap((wordByNumber) => [...wordByNumber.values()]),
+    );
   }
 
   count(prompt) {
-    const tokenForms = [...prompt.matchAll(TOKEN_PATTERN)]
-      .filter(([, token]) => token !== undefined)
-      .map(([, token]) => this.#toWordForms(token));
+    const markedWords = new Set();
 
-    const isTurkish = this.#isTurkishPrompt(prompt, tokenForms);
-
-    for (const forms of tokenForms) {
-      const word = forms.find(
-        (form) =>
-          this.#countableEnglishWords.has(form) ||
-          (isTurkish && this.#countableTurkishOnlyWords.has(form)),
-      );
-
-      if (word !== undefined) {
-        this.#usesByWord.set(word, (this.#usesByWord.get(word) ?? 0) + 1);
+    for (const word of splitIntoWords(prompt)) {
+      if (WORD_PATTERN.test(word) && this.#canCount(word)) {
+        this.#usesByWord.add(word);
       }
+
+      if (this.#markedWords.has(word)) {
+        markedWords.add(word);
+      }
+    }
+
+    if (markedWords.size > 0) {
+      const key = [...markedWords].toSorted().join(' ');
+
+      this.#promptsByMarkedWords.set(key, (this.#promptsByMarkedWords.get(key) ?? 0) + 1);
     }
   }
 
-  // A capital token such as `KAPI` marks a Turkish prompt through its dotless form. The English
-  // capitals `TIP`, `KIT` and `SIN` have a Turkish dotless form too, so an English word never marks.
-  #isTurkishPrompt(prompt, tokenForms) {
-    return (
-      // A prompt can arrive decomposed (NFD), so `u` and U+0308 must compose to `ü` before the test.
-      TURKISH_LETTER_PATTERN.test(prompt.normalize('NFKC')) ||
-      tokenForms.some(
-        ([form, dotlessForm]) =>
-          TURKISH_MARKER_WORDS.has(form) ||
-          TURKISH_MARKER_WORDS.has(dotlessForm) ||
-          (dotlessForm !== undefined &&
-            !this.#countableEnglishWords.has(form) &&
-            this.#countableTurkishOnlyWords.has(dotlessForm)),
-      )
-    );
+  // The most used words, for the agent to mark.
+  toSample() {
+    return this.#rankWords(new Set()).slice(0, MAX_SAMPLED_WORDS);
   }
 
-  // Turkish writes the capital of `ı` as `I`, so a token with `I` tries both small letters. A short
-  // token keeps `i`, so the English `I`, `IN` or `IS` never turns into a Turkish word.
-  #toWordForms(token) {
-    const smallLetters =
-      token.includes('I') && token.length >= MIN_DOTLESS_TOKEN_LENGTH ? ['i', 'ı'] : ['i'];
+  // A marked word counts only when the new sample holds it too. Thus an edited sample file adds no
+  // word. A word holds no space, so a space joins the marked words of a prompt into one key.
+  toProfileFields() {
+    const sampledWords = new Set(this.toSample().map(({ word }) => word));
+    const skippedNumbers = [];
+    const wordsByMark = new Map(WORD_MARKS.map((mark) => [mark, new Set()]));
 
-    return smallLetters.map((smallI) =>
-      foldCase(token, smallI).replaceAll(EDGE_PUNCTUATION_PATTERN, ''),
-    );
+    for (const [mark, wordByNumber] of this.#markedWordsByNumber) {
+      for (const [number, word] of wordByNumber) {
+        if (sampledWords.has(word)) {
+          wordsByMark.get(mark).add(word);
+        } else {
+          skippedNumbers.push(number);
+        }
+      }
+    }
+
+    return {
+      skippedNumbers: [...new Set(skippedNumbers)],
+      topWords: this.#rankWords(wordsByMark.get('filler')).slice(0, MAX_TOP_WORDS),
+      promptsWithPlease: this.#countPromptsWithAny(wordsByMark.get('please')),
+      promptsWithThanks: this.#countPromptsWithAny(wordsByMark.get('thanks')),
+      promptsWithSwearWord: this.#countPromptsWithAny(wordsByMark.get('swear')),
+    };
   }
 
-  rank() {
-    return [...this.#usesByWord]
+  #rankWords(fillerWords) {
+    return [...this.#usesByWord.entries()]
+      .filter(([word]) => !fillerWords.has(word))
       .map(([word, uses]) => ({ word, uses }))
       .toSorted(
         (left, right) => right.uses - left.uses || left.word.localeCompare(right.word, 'en'),
-      )
-      .slice(0, MAX_TOP_WORDS);
+      );
   }
+
+  #countPromptsWithAny(words) {
+    let prompts = 0;
+
+    for (const [key, count] of this.#promptsByMarkedWords) {
+      if (key.split(' ').some((word) => words.has(word))) {
+        prompts += count;
+      }
+    }
+
+    return prompts;
+  }
+
+  // A word that the counter holds passed the secret check already.
+  #canCount(word) {
+    if (this.#usesByWord.has(word)) {
+      return true;
+    }
+
+    return word.length <= MAX_WORD_LENGTH && !isSecretWord(word);
+  }
+}
+
+export function describeWordSample(words) {
+  const lines = words.map(({ uses, word }, index) => `${index + 1}. (typed ${uses} times) ${word}`);
+
+  return lines.length === 0 ? '' : `Most used words:\n${lines.join('\n')}\n`;
+}
+
+// Maps each number of a mark flag, such as `--swear 2,5`, to its word in the saved sample.
+export function readWordMarks(flags, shownWords) {
+  const markedWordsByNumber = new Map();
+
+  for (const mark of WORD_MARKS) {
+    const list = flags[mark];
+
+    if (list === undefined) {
+      continue;
+    }
+
+    const numbers = parseSampleNumbers(list, {
+      flag: mark,
+      item: 'word',
+      sampleSize: shownWords.length,
+    });
+
+    markedWordsByNumber.set(
+      mark,
+      new Map(numbers.map((number) => [number, shownWords[number - 1]])),
+    );
+  }
+
+  return markedWordsByNumber;
 }

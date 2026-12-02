@@ -614,16 +614,13 @@
       ],
       "properties": {
         "promptHistoryPeriod": {
-          "$ref": "#/$defs/period",
-          "description": "The period of `history.jsonl`. It covers `prompts`, `activeDays`, `promptsByHour` and `promptsByWeekday`."
+          "$ref": "#/$defs/period"
         },
         "prompts": {
-          "$ref": "#/$defs/count",
-          "description": "Typed prompts. A slash command with text after it is a prompt too. A bare slash command, bash mode input and a bare exit or quit are not prompts."
+          "$ref": "#/$defs/count"
         },
         "activeDays": {
-          "$ref": "#/$defs/count",
-          "description": "Local days with at least one prompt."
+          "$ref": "#/$defs/count"
         },
         "promptsByHour": {
           "$ref": "#/$defs/promptsByHour"

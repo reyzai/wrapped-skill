@@ -80,7 +80,7 @@ The script reads no other file of these folders or of the export. To get a data 
 - For each agent, counts of stops, denied approvals, "You're absolutely right" and apologies, and the day with the most stops.
 - At most ten quotes of your own Claude or Codex prompts, each one line long.
 
-The consent text in [`SKILL.md`](skills/wrapped/SKILL.md#1-ask-for-consent) is the full list, with each limit.
+[wrapped.reyz.ai/how-it-works](https://wrapped.reyz.ai/how-it-works) is the full list, with each limit. The end of [`SKILL.md`](skills/wrapped/SKILL.md#what-the-skill-reads-and-uploads) holds the same list.
 
 ### What stays on your machine
 

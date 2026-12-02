@@ -1,9 +1,8 @@
 import { collapseWhitespace, COMMAND_PATTERN } from './history.mjs';
 
-// The schema holds the same cap and pattern. A quote never holds an `@`, a slash, a backslash or
+// The schema holds the same pattern. A quote never holds an `@`, a slash, a backslash or
 // their fullwidth forms, so an unmasked email, URL or path cannot pass. The schema pattern also
 // refuses the C0 controls, which `isControlCharacter` refuses here.
-export const MAX_QUOTE_LENGTH = 80;
 export const QUOTE_PATTERN = /^[^\u0080-\u009f\p{Cf}@/\\＠／＼：]+$/u;
 
 // The scrub drops a longer prompt before any pattern runs. Three masks take quadratic time, and
@@ -143,7 +142,6 @@ function isSafeQuote(quote) {
   const hasDigitBesideMask = unmasked !== quote && /\p{N}/u.test(unmasked);
 
   return (
-    [...quote].length <= MAX_QUOTE_LENGTH &&
     QUOTE_PATTERN.test(quote) &&
     ![...quote].some(isControlCharacter) &&
     !CODE_PATTERN.test(quote) &&
@@ -152,6 +150,12 @@ function isSafeQuote(quote) {
     !hasDigitBesideMask &&
     !(quote.match(TOKEN_PATTERN) ?? []).some(isKeyLike)
   );
+}
+
+// A top word holds letters and marks only, so no key prefix, mask or mixed token fits it. A long
+// word is no key, so only a password word or a hex run drops it.
+export function isSecretWord(word) {
+  return isUnsafe(word) || HEX_RUN_PATTERN.test(word);
 }
 
 // Masks emails, URLs, IP addresses, paths and long digit runs. Gives no quote for a prompt that
@@ -173,5 +177,8 @@ export function scrubQuote(prompt) {
     collapseWhitespace(normalized),
   );
 
-  return isSafeQuote(quote) ? quote : undefined;
+  // A mask can be longer than the text it hides, and the schema counts code points.
+  const fitsSchema = [...quote].length <= MAX_PROMPT_LENGTH;
+
+  return fitsSchema && isSafeQuote(quote) ? quote : undefined;
 }

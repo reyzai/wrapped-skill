@@ -5,6 +5,8 @@ import { join } from 'node:path';
 import { pipeline } from 'node:stream';
 import zlib from 'node:zlib';
 
+import { foldCase } from './phrases.mjs';
+
 // The reader skips a longer line. The longest line in real history was 4 MiB.
 const MAX_LINE_BYTES = 32 * 1024 * 1024;
 
@@ -154,8 +156,41 @@ export function isPrompt(text) {
   return !isBareCommand && !text.startsWith(BASH_MODE_PREFIX) && !EXIT_COMMAND_PATTERN.test(text);
 }
 
-// Case and runs of white space do not make two prompts different. The hash keeps 44 characters for
-// each prompt, so a long prompt costs no more memory than a short one.
+const ASCII_LETTER_BY_TURKISH_LETTER = { ç: 'c', ğ: 'g', ı: 'i', ö: 'o', ş: 's', ü: 'u' };
+
+const TURKISH_LETTER_PATTERN = new RegExp(
+  `[${Object.keys(ASCII_LETTER_BY_TURKISH_LETTER).join('')}]`,
+  'gu',
+);
+
+// Many people type Turkish with no Turkish letters, as `cok` for `çok`. The fold covers every language
+// on purpose: the key is the whole prompt, and the agent's `--group` joins or keeps spellings by meaning.
+function toAscii(text) {
+  return text.replaceAll(
+    TURKISH_LETTER_PATTERN,
+    (letter) => ASCII_LETTER_BY_TURKISH_LETTER[letter],
+  );
+}
+
+const PROMPT_EDGE_PUNCTUATION_PATTERN = /^\p{P}+|\p{P}+$/gu;
+
+// A run of two letters stays, so `good` and `commit` keep their spelling.
+const LETTER_RUN_PATTERN = /(\p{L})\1{2,}/gu;
+
+// Case, Turkish letters typed as ASCII, runs of white space, the punctuation at either end and a run
+// of three or more of one letter do not make two prompts different. So `ok`, `OK.`, ` ok ` and
+// `okkkk` are one prompt. The hash keeps 44 characters for each prompt, so a long prompt costs no
+// more memory than a short one.
 export function hashPrompt(prompt) {
-  return createHash('sha256').update(collapseWhitespace(prompt).toLowerCase()).digest('base64');
+  const folded = toAscii(foldCase(collapseWhitespace(prompt)));
+
+  const key = folded
+    .replaceAll(PROMPT_EDGE_PUNCTUATION_PATTERN, '')
+    .trim()
+    .replaceAll(LETTER_RUN_PATTERN, '$1');
+
+  // A prompt of punctuation only, such as `?` or `!!!`, keeps its punctuation, so two of them differ.
+  return createHash('sha256')
+    .update(key === '' ? folded : key)
+    .digest('base64');
 }

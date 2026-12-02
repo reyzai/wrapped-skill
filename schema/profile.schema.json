@@ -1,8 +1,8 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
-  "$id": "https://wrapped.reyz.ai/schemas/profile/1.9.0.json",
+  "$id": "https://wrapped.reyz.ai/schemas/profile/1.10.0.json",
   "title": "Profile",
-  "description": "The owner name, and the numbers and name lists that the wrapped skill computes from the local history of each coding agent, and from each chat data export that the developer passes. Each agent and each chat app has its own block, so each name list and each number belongs to one agent or one chat app. The Claude Code block also holds short quotes of prompts and the words that the developer typed most often. The agent picks each quote from a sample, and the script masks it. Each word is in a fixed list of common English or Turkish words. Apart from the quotes, the words and the file names, the payload holds no prompt text, no path and no project name.",
+  "description": "The owner name, and the numbers and name lists that the wrapped skill computes from the local history of each coding agent, and from each chat data export that the developer passes. Each agent and each chat app has its own block for its prompts, sessions, tokens, stops and agent phrases. From 1.10.0, the counts of the person over every agent sit at the top level: the prompt counts, the top words, the quotes and the rankings of skills, commands, typed shell commands, models, edited files and MCP tools. The agent picks each quote from a sample, and the script masks it. A top word is any word of a prompt that the agent did not mark as a filler word, and no password word or key. Apart from the quotes, the words, the file names and the MCP server names, the payload holds no prompt text, no path and no project name.",
   "type": "object",
   "additionalProperties": false,
   "required": ["schemaVersion"],
@@ -19,7 +19,8 @@
         "1.6.0",
         "1.7.0",
         "1.8.0",
-        "1.9.0"
+        "1.9.0",
+        "1.10.0"
       ]
     },
     "ownerName": {
@@ -32,6 +33,58 @@
     "activeDays": {
       "$ref": "#/$defs/count",
       "description": "Local days with at least one prompt to any agent or chat app. A day with prompts to more than one counts once. Added in 1.2.0. Chat prompts count since 1.8.0."
+    },
+    "topWords": {
+      "$ref": "#/$defs/topWords",
+      "description": "The ten words typed most often in the prompts of every agent. Added in 1.10.0. Up to 1.9.0, the claudeCode block held it."
+    },
+    "repeatedPrompts": {
+      "$ref": "#/$defs/count",
+      "description": "Prompts to any agent that repeat an earlier prompt to any agent. Case, runs of white space, Turkish letters typed as ASCII, the punctuation at either end and a run of three or more of one letter are ignored. Added in 1.10.0. Up to 1.9.0, the claudeCode block held it."
+    },
+    "promptsWithPlease": {
+      "$ref": "#/$defs/count",
+      "description": "Prompts to any agent that hold at least one word that the agent marked as \"please\", in any language. Added in 1.10.0. Up to 1.9.0, the claudeCode block held it."
+    },
+    "promptsWithThanks": {
+      "$ref": "#/$defs/count",
+      "description": "Prompts to any agent that hold at least one word that the agent marked as \"thanks\", in any language. Added in 1.10.0. Up to 1.9.0, the claudeCode block held it."
+    },
+    "promptsWithSwearWord": {
+      "$ref": "#/$defs/count",
+      "description": "Prompts to any agent that hold at least one word that the agent marked as a swear word, in any language. Added in 1.10.0. Up to 1.9.0, the claudeCode block held it."
+    },
+    "skills": {
+      "$ref": "#/$defs/ranking",
+      "description": "Each run of a skill: a skill that the developer typed as a slash command, a Skill tool call of Claude Code in the main thread or a subagent, and a skill that a Codex prompt names with `$`. One run counts once. Added in 1.10.0. Up to 1.9.0, the claudeCode block held it."
+    },
+    "commands": {
+      "$ref": "#/$defs/ranking",
+      "description": "The slash commands that the developer typed in Claude Code, in `history.jsonl` and in a transcript whose session `history.jsonl` does not hold. A command that starts a skill counts as a skill. Added in 1.10.0. Up to 1.9.0, the claudeCode block held it."
+    },
+    "typedShellCommands": {
+      "$ref": "#/$defs/shellCommands",
+      "description": "The shell commands that the developer typed with the `!` prefix in any agent. A tool call of the agent does not count. The script leaves the field out when no name counts. Added in 1.10.0. Up to 1.9.0, the claudeCode or codex block held it."
+    },
+    "models": {
+      "$ref": "#/$defs/modelRanking",
+      "description": "The models of every agent. Each assistant message or model response counts once. Added in 1.10.0. Up to 1.9.0, the claudeCode or codex block held it."
+    },
+    "editedFiles": {
+      "$ref": "#/$defs/editedFiles",
+      "description": "The files that every agent edited or wrote. A tool call that a fork copies counts once. Added in 1.10.0. Up to 1.9.0, the claudeCode or codex block held it."
+    },
+    "mcpTools": {
+      "$ref": "#/$defs/ranking",
+      "description": "The MCP tool calls of every agent, in subagents too, as `<server>__<tool>`. A call that a fork copies counts once. A server or tool name that looks like a key, an IP address or a host drops. Added in 1.10.0."
+    },
+    "mcpServers": {
+      "$ref": "#/$defs/ranking",
+      "description": "The MCP tool calls of every agent, by server. A server name is the name that the developer gave it. Added in 1.10.0."
+    },
+    "quotes": {
+      "$ref": "#/$defs/quotes",
+      "description": "The quotes that the agent picked from the prompts of every agent. Added at the top level in 1.10.0. Up to 1.9.0, the claudeCode block held them, from Claude Code only."
     },
     "claudeCode": {
       "$ref": "#/$defs/claudeCode"
@@ -119,7 +172,7 @@
       }
     },
     "name": {
-      "description": "A skill, command or model name, as typed or as the agent wrote it. Free text and paths never match.",
+      "description": "A skill, command, model or MCP name, as typed or as the agent wrote it. Free text and paths never match.",
       "type": "string",
       "minLength": 1,
       "maxLength": 100,
@@ -142,10 +195,10 @@
           "description": "All uses of every name."
         },
         "distinctNames": {
-          "description": "The number of different names. The script keeps at most 1000.",
+          "description": "The number of different names. The script keeps at most 100 000. Up to 1.9.0, at most 1000.",
           "type": "integer",
           "minimum": 0,
-          "maximum": 1000
+          "maximum": 100000
         },
         "top": {
           "description": "At most ten names, by uses and then by name.",
@@ -294,40 +347,62 @@
       }
     },
     "quote": {
-      "description": "A prompt that the agent picked from the sample, after the masks. It holds no control or format character, and no @, slash, backslash or their fullwidth forms. Thus an unmasked email, URL or path never passes.",
+      "description": "A prompt that the agent picked from the sample, after the masks. It holds no control or format character, and no @, slash, backslash or their fullwidth forms. Thus an unmasked email, URL or path never passes. The script drops a prompt of more than 1000 characters. Up to 1.9.0, a quote held at most 80 characters.",
       "type": "string",
       "minLength": 1,
-      "maxLength": 80,
+      "maxLength": 1000,
       "pattern": "^[^\\u0000-\\u001f\\u007f\\u0080-\\u009f\\p{Cf}@/\\\\＠／＼：]+$"
     },
+    "repeatedQuotes": {
+      "description": "Prompts that the developer typed more than once, with the number of times. From 1.10.0, `uses` adds up the spellings that the agent grouped as one prompt, such as ok and okay.",
+      "type": "array",
+      "maxItems": 5,
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["text", "uses"],
+        "properties": {
+          "text": {
+            "$ref": "#/$defs/quote"
+          },
+          "uses": {
+            "type": "integer",
+            "minimum": 2,
+            "maximum": 9007199254740991
+          }
+        }
+      }
+    },
     "quotes": {
-      "description": "The quotes that the agent picked, at most five of each kind. Added in 1.3.0.",
+      "description": "The quotes that the agent picked, at most five of each kind. Added at the top level in 1.10.0.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["repeated", "recent"],
+      "properties": {
+        "repeated": {
+          "$ref": "#/$defs/repeatedQuotes"
+        },
+        "recent": {
+          "description": "The newest prompts that are not in `repeated`. The agent skips a prompt of filler words only. Up to 1.9.0, the claudeCode block held them under `frustrated`.",
+          "type": "array",
+          "maxItems": 5,
+          "items": {
+            "$ref": "#/$defs/quote"
+          }
+        }
+      }
+    },
+    "legacyQuotes": {
+      "description": "The quotes of the claudeCode block up to 1.9.0, at most five of each kind. Added in 1.3.0.",
       "type": "object",
       "additionalProperties": false,
       "required": ["repeated", "frustrated"],
       "properties": {
         "repeated": {
-          "description": "Prompts that the developer typed more than once, with the number of times.",
-          "type": "array",
-          "maxItems": 5,
-          "items": {
-            "type": "object",
-            "additionalProperties": false,
-            "required": ["text", "uses"],
-            "properties": {
-              "text": {
-                "$ref": "#/$defs/quote"
-              },
-              "uses": {
-                "type": "integer",
-                "minimum": 2,
-                "maximum": 9007199254740991
-              }
-            }
-          }
+          "$ref": "#/$defs/repeatedQuotes"
         },
         "frustrated": {
-          "description": "Prompts with a swear word, a run of ! or ?, or no lower-case letter.",
+          "description": "Up to 1.9.0, prompts with a swear word, a run of ! or ?, or no lower-case letter. The site reads this key in the claudeCode block only.",
           "type": "array",
           "maxItems": 5,
           "items": {
@@ -337,14 +412,14 @@
       }
     },
     "word": {
-      "description": "A lower-case word of a common English or Turkish word list that the skill ships. Turkish letters from 1.6.0.",
+      "description": "A lower-case word: a small or uncased letter of any script, then letters and marks, at most 100 code points. Up to 1.9.0, a word of a common English or Turkish word list, at most 15 letters.",
       "type": "string",
       "minLength": 1,
-      "maxLength": 15,
-      "pattern": "^[a-zçğıöşü]+$"
+      "maxLength": 100,
+      "pattern": "^[\\p{Ll}\\p{Lm}\\p{Lo}][\\p{Ll}\\p{Lm}\\p{Lo}\\p{M}]*$"
     },
     "topWords": {
-      "description": "The ten words typed most often in prompts. Each is a common English or Turkish word, no stop word, and passes the quote scrub. Added in 1.4.0.",
+      "description": "The ten words typed most often in prompts. A word counts unless the agent marked it as a filler word, or it is a password word, a hex run that can be a key, or longer than 100 characters. Added in 1.4.0. Up to 1.9.0, only a word of a common word list counted.",
       "type": "array",
       "maxItems": 10,
       "items": {
@@ -427,116 +502,9 @@
         "prompts",
         "activeDays",
         "promptsByHour",
-        "commands",
         "transcriptPeriod",
         "sessions",
-        "tokens",
-        "skills"
-      ],
-      "properties": {
-        "promptHistoryPeriod": {
-          "$ref": "#/$defs/period",
-          "description": "The period of `history.jsonl`. It covers `prompts`, `activeDays`, `promptsByHour`, `promptsByWeekday`, `commands`, the `promptsWith…` counts, `repeatedPrompts` and `topWords`."
-        },
-        "prompts": {
-          "$ref": "#/$defs/count",
-          "description": "Typed prompts. A slash command with text after it is a prompt too. A bare slash command, bash mode input and a bare exit or quit are not prompts."
-        },
-        "activeDays": {
-          "$ref": "#/$defs/count",
-          "description": "Local days with at least one prompt."
-        },
-        "promptsByHour": {
-          "$ref": "#/$defs/promptsByHour"
-        },
-        "promptsByWeekday": {
-          "$ref": "#/$defs/promptsByWeekday"
-        },
-        "commands": {
-          "$ref": "#/$defs/ranking",
-          "description": "The slash commands that the developer typed. A command that starts a skill counts as a skill."
-        },
-        "transcriptPeriod": {
-          "$ref": "#/$defs/period",
-          "description": "The period of the transcripts. It covers `sessions`, `activeHours`, `longestSessionHours`, `tokens`, `skills`, `models`, `shellCommands` and `editedFiles`. Claude Code deletes transcripts after 30 days by default."
-        },
-        "sessions": {
-          "$ref": "#/$defs/count",
-          "description": "Sessions with at least one assistant message."
-        },
-        "activeHours": {
-          "$ref": "#/$defs/activeHours",
-          "description": "The records of a session include the records of its subagents."
-        },
-        "longestSessionHours": {
-          "$ref": "#/$defs/longestSessionHours"
-        },
-        "tokens": {
-          "$ref": "#/$defs/tokens"
-        },
-        "skills": {
-          "$ref": "#/$defs/ranking",
-          "description": "Skills that the developer typed as a slash command. From 1.5.0, skills that the agent started through the Skill tool do not count."
-        },
-        "models": {
-          "$ref": "#/$defs/modelRanking",
-          "description": "The models of the assistant messages. Each assistant message counts once. Added in 1.2.0."
-        },
-        "shellCommands": {
-          "$ref": "#/$defs/shellCommands",
-          "description": "The `Bash` tool calls. A tool call that a forked subagent copies counts once. The 1.9.0 script no longer writes it, because the agent chose these commands. `typedShellCommands` replaces it."
-        },
-        "typedShellCommands": {
-          "$ref": "#/$defs/shellCommands",
-          "description": "The shell commands that the developer typed in bash mode, with the `!` prefix: the `!` lines of `history.jsonl`, and the bash mode input of a transcript whose session `history.jsonl` does not hold. A `Bash` tool call of the agent does not count. The script leaves the field out when no name counts. Added in 1.9.0."
-        },
-        "editedFiles": {
-          "$ref": "#/$defs/editedFiles",
-          "description": "The `Edit`, `MultiEdit` and `Write` tool calls. A tool call that a forked subagent copies counts once."
-        },
-        "repeatedPrompts": {
-          "$ref": "#/$defs/count",
-          "description": "Prompts that repeat an earlier prompt word for word, with case and runs of white space ignored. Added in 1.3.0."
-        },
-        "promptsWithPlease": {
-          "$ref": "#/$defs/count",
-          "description": "Prompts that hold \"please\", \"pls\" or \"plz\", or the same word in Turkish, German, French, Italian or Portuguese. Added in 1.3.0."
-        },
-        "promptsWithThanks": {
-          "$ref": "#/$defs/count",
-          "description": "Prompts that hold \"thanks\", \"thank you\" or \"thx\", or the same word in Turkish, German, French, Italian or Portuguese. Added in 1.3.0."
-        },
-        "promptsWithSwearWord": {
-          "$ref": "#/$defs/count",
-          "description": "Prompts that hold a word of the fixed swear word list in the README. Added in 1.3.0."
-        },
-        "topWords": {
-          "$ref": "#/$defs/topWords"
-        },
-        "stops": {
-          "$ref": "#/$defs/stops"
-        },
-        "agentPhrases": {
-          "$ref": "#/$defs/agentPhrases"
-        },
-        "quotes": {
-          "$ref": "#/$defs/quotes"
-        }
-      }
-    },
-    "codex": {
-      "description": "The numbers from the Codex CLI history. Each number has the definition of the Claude Code number of the same name. Codex CLI keeps no slash commands and marks no skill use, so the block has no `commands` and no `skills`. Added in 1.2.0.",
-      "type": "object",
-      "additionalProperties": false,
-      "required": [
-        "promptHistoryPeriod",
-        "prompts",
-        "activeDays",
-        "promptsByHour",
-        "transcriptPeriod",
-        "sessions",
-        "tokens",
-        "models"
+        "tokens"
       ],
       "properties": {
         "promptHistoryPeriod": {
@@ -557,9 +525,112 @@
         "promptsByWeekday": {
           "$ref": "#/$defs/promptsByWeekday"
         },
+        "commands": {
+          "$ref": "#/$defs/ranking",
+          "description": "The slash commands that the developer typed. A command that starts a skill counts as a skill. From 1.10.0, the top-level field holds it."
+        },
         "transcriptPeriod": {
           "$ref": "#/$defs/period",
-          "description": "The period of the session files in `sessions/`. It covers `sessions`, `activeHours`, `longestSessionHours`, `tokens`, `models`, `shellCommands` and `editedFiles`."
+          "description": "The period of the transcripts. It covers `sessions`, `activeHours`, `longestSessionHours`, `tokens`, `stops` and `agentPhrases`. Claude Code deletes transcripts after 30 days by default."
+        },
+        "sessions": {
+          "$ref": "#/$defs/count",
+          "description": "Sessions with at least one assistant message."
+        },
+        "activeHours": {
+          "$ref": "#/$defs/activeHours",
+          "description": "The records of a session include the records of its subagents."
+        },
+        "longestSessionHours": {
+          "$ref": "#/$defs/longestSessionHours"
+        },
+        "tokens": {
+          "$ref": "#/$defs/tokens"
+        },
+        "skills": {
+          "$ref": "#/$defs/ranking",
+          "description": "Skills that the developer typed as a slash command. From 1.5.0, skills that the agent started through the Skill tool do not count. From 1.10.0, the top-level field holds it."
+        },
+        "models": {
+          "$ref": "#/$defs/modelRanking",
+          "description": "The models of the assistant messages. Each assistant message counts once. Added in 1.2.0. From 1.10.0, the top-level field holds it."
+        },
+        "shellCommands": {
+          "$ref": "#/$defs/shellCommands",
+          "description": "The `Bash` tool calls. A tool call that a forked subagent copies counts once. The 1.9.0 script no longer writes it, because the agent chose these commands. `typedShellCommands` replaces it."
+        },
+        "typedShellCommands": {
+          "$ref": "#/$defs/shellCommands",
+          "description": "The shell commands that the developer typed in bash mode, with the `!` prefix: the `!` lines of `history.jsonl`, and the bash mode input of a transcript whose session `history.jsonl` does not hold. A `Bash` tool call of the agent does not count. The script leaves the field out when no name counts. Added in 1.9.0. From 1.10.0, the top-level field holds it."
+        },
+        "editedFiles": {
+          "$ref": "#/$defs/editedFiles",
+          "description": "The `Edit`, `MultiEdit` and `Write` tool calls. A tool call that a forked subagent copies counts once. From 1.10.0, the top-level field holds it."
+        },
+        "repeatedPrompts": {
+          "$ref": "#/$defs/count",
+          "description": "Prompts that repeat an earlier prompt word for word, with case and runs of white space ignored. From 1.10.0, Turkish letters typed as ASCII, the punctuation at either end and a run of three or more of one letter are ignored too. Added in 1.3.0. From 1.10.0, the top-level field holds it."
+        },
+        "promptsWithPlease": {
+          "$ref": "#/$defs/count",
+          "description": "Prompts that hold \"please\", \"pls\" or \"plz\", or the same word in Turkish, German, French, Italian or Portuguese. Added in 1.3.0. From 1.10.0, the top-level field holds it."
+        },
+        "promptsWithThanks": {
+          "$ref": "#/$defs/count",
+          "description": "Prompts that hold \"thanks\", \"thank you\" or \"thx\", or the same word in Turkish, German, French, Italian or Portuguese. Added in 1.3.0. From 1.10.0, the top-level field holds it."
+        },
+        "promptsWithSwearWord": {
+          "$ref": "#/$defs/count",
+          "description": "Prompts that hold a word of the fixed swear word list in the README. Added in 1.3.0. From 1.10.0, the top-level field holds it."
+        },
+        "topWords": {
+          "$ref": "#/$defs/topWords",
+          "description": "From 1.10.0, the top-level field holds it."
+        },
+        "stops": {
+          "$ref": "#/$defs/stops"
+        },
+        "agentPhrases": {
+          "$ref": "#/$defs/agentPhrases"
+        },
+        "quotes": {
+          "$ref": "#/$defs/legacyQuotes",
+          "description": "From 1.10.0, the top-level field holds it."
+        }
+      }
+    },
+    "codex": {
+      "description": "The numbers from the Codex history. Each number has the definition of the Claude Code number of the same name. Added in 1.2.0.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "promptHistoryPeriod",
+        "prompts",
+        "activeDays",
+        "promptsByHour",
+        "transcriptPeriod",
+        "sessions",
+        "tokens"
+      ],
+      "properties": {
+        "promptHistoryPeriod": {
+          "$ref": "#/$defs/period"
+        },
+        "prompts": {
+          "$ref": "#/$defs/count"
+        },
+        "activeDays": {
+          "$ref": "#/$defs/count"
+        },
+        "promptsByHour": {
+          "$ref": "#/$defs/promptsByHour"
+        },
+        "promptsByWeekday": {
+          "$ref": "#/$defs/promptsByWeekday"
+        },
+        "transcriptPeriod": {
+          "$ref": "#/$defs/period",
+          "description": "The period of the session files in `sessions/`. It covers `sessions`, `activeHours`, `longestSessionHours`, `tokens`, `stops` and `agentPhrases`."
         },
         "sessions": {
           "$ref": "#/$defs/count",
@@ -577,7 +648,7 @@
         },
         "models": {
           "$ref": "#/$defs/modelRanking",
-          "description": "The models of the model responses. Each response counts once."
+          "description": "The models of the model responses. Each response counts once. From 1.10.0, the top-level field holds it."
         },
         "shellCommands": {
           "$ref": "#/$defs/shellCommands",
@@ -585,11 +656,19 @@
         },
         "typedShellCommands": {
           "$ref": "#/$defs/shellCommands",
-          "description": "The shell commands that the developer typed with the `!` prefix: the `!` lines of `history.jsonl`, and the completed command items with the source `user_shell` of a thread that `history.jsonl` does not hold. A command item of the agent does not count. The script leaves the field out when no name counts. Added in 1.9.0."
+          "description": "The shell commands that the developer typed with the `!` prefix: the `!` lines of `history.jsonl`, and the completed command items with the source `user_shell` of a thread that `history.jsonl` does not hold. A command item of the agent does not count. The script leaves the field out when no name counts. Added in 1.9.0. From 1.10.0, the top-level field holds it."
         },
         "editedFiles": {
           "$ref": "#/$defs/editedFiles",
-          "description": "The completed file change items. A fork counts from the end of its copy."
+          "description": "The completed file change items. A fork counts from the end of its copy. From 1.10.0, the top-level field holds it."
+        },
+        "stops": {
+          "$ref": "#/$defs/stops",
+          "description": "Turns of a root thread that ended with `turn_aborted` and the reason `interrupted`, and tool outputs `exec command rejected by user` or `patch rejected by user`, which Codex writes for an approval that the developer denied. A fork counts from the end of its copy. Added in 1.10.0."
+        },
+        "agentPhrases": {
+          "$ref": "#/$defs/agentPhrases",
+          "description": "The agent messages of a root thread. A fork counts from the end of its copy. Added in 1.10.0."
         }
       }
     },

@@ -9,6 +9,20 @@ export const QUOTE_PATTERN = /^[^\u0080-\u009f\p{Cf}@/\\＠／＼：]+$/u;
 // they take seconds on a prompt of 20 000 characters.
 export const MAX_PROMPT_LENGTH = 1000;
 
+// The agent reads every candidate, so a candidate must leave no room for a secret. A quote holds at
+// most this many characters after the masks. The schema allows longer quotes from older versions.
+export const MAX_QUOTE_LENGTH = 200;
+
+// A plain word holds at most this many letters. A longer word can be a key of letters only.
+const MAX_PLAIN_WORD_LENGTH = 16;
+
+// Spaces, common punctuation and emoji sit between the plain words of a quote. A code character,
+// such as `;` or `=`, is no separator, and the code check drops it before this step.
+const WORD_SEPARATOR_PATTERN =
+  /[\s.,!?¡¿:'"‘’“”«»()\-\u2013\u2014\p{Extended_Pictographic}\p{Emoji_Modifier}\uFE0F]+/u;
+
+const PLAIN_WORD_PATTERN = /^\p{L}[\p{L}\p{M}]*$/u;
+
 const LAST_C0_CONTROL = 0x1f;
 const DELETE = 0x7f;
 
@@ -137,6 +151,33 @@ function isUnsafe(prompt) {
   );
 }
 
+// A plain word holds letters only. Its capital is the first letter, or every letter is a capital,
+// as in `Fix` or `WHY`. A word such as `xKq` mixes cases like a key, so it is not plain.
+function isPlainWord(word) {
+  const letters = [...word];
+  const tail = letters.slice(1).join('');
+
+  return (
+    letters.length <= MAX_PLAIN_WORD_LENGTH &&
+    PLAIN_WORD_PATTERN.test(word) &&
+    (word === word.toUpperCase() || tail === tail.toLowerCase())
+  );
+}
+
+// The allowlist step. A quote holds only plain words, the masks, spaces, common punctuation and
+// emoji. A digit, a symbol, a long word or a word with mixed cases drops it. Thus a key, a token or
+// a generated password does not reach the agent that reads the candidates.
+function isPlainQuote(quote) {
+  return (
+    [...quote].length <= MAX_QUOTE_LENGTH &&
+    quote
+      .replaceAll(MASK_PATTERN, ' ')
+      .split(WORD_SEPARATOR_PATTERN)
+      .filter((word) => word !== '')
+      .every(isPlainWord)
+  );
+}
+
 function isSafeQuote(quote) {
   const unmasked = quote.replaceAll(MASK_PATTERN, '');
   const hasDigitBesideMask = unmasked !== quote && /\p{N}/u.test(unmasked);
@@ -148,7 +189,8 @@ function isSafeQuote(quote) {
     !HEX_RUN_PATTERN.test(quote) &&
     !TOUCHED_MASK_PATTERN.test(quote) &&
     !hasDigitBesideMask &&
-    !(quote.match(TOKEN_PATTERN) ?? []).some(isKeyLike)
+    !(quote.match(TOKEN_PATTERN) ?? []).some(isKeyLike) &&
+    isPlainQuote(quote)
   );
 }
 
@@ -177,8 +219,7 @@ export function scrubQuote(prompt) {
     collapseWhitespace(normalized),
   );
 
-  // A mask can be longer than the text it hides, and the schema counts code points.
-  const fitsSchema = [...quote].length <= MAX_PROMPT_LENGTH;
-
-  return fitsSchema && isSafeQuote(quote) ? quote : undefined;
+  // `isPlainQuote` counts the code points of the masked quote, because a mask can be longer than the
+  // text it hides. The bound is below the schema cap, so each quote fits the schema.
+  return isSafeQuote(quote) ? quote : undefined;
 }

@@ -164,7 +164,7 @@ On the same machine, the Codex CLI history held 91 MB of session files and went 
 
 ## Pick the quotes
 
-The story quotes a few prompts of Claude Code or Codex. The quotes reach the site before the developer sees the story. Thus the scrub in the script is the only safeguard. The flow has two steps.
+The story quotes a few prompts of Claude Code or Codex. The quotes reach the site before the developer sees the story. Thus the scrub in the script is the only safeguard. The agent also reads every candidate, so the scrub must also keep a secret out of the context of the agent. The flow has two steps.
 
 1. `--sample` reads the same prompts as the counts: each `history.jsonl`, the Claude Code transcripts of the sessions that it lacks, the Cowork transcripts and the Codex threads that it lacks. A prompt typed in both agents adds up its uses. It streams each file line by line. It numbers the candidates in two groups.
    - `Repeated prompts`: each prompt typed two or more times, by uses, with no cap. The story claims the "most" repeated prompt, so the agent must see them all.
@@ -192,7 +192,7 @@ node skills/wrapped/scripts/build-profile.mjs --upload --group 1,4,9 --pick 1,2,
 - `--group` takes numbers in the same form, and the flag repeats. A group is one repeated prompt. Its `uses` add up the uses of its members in the new sample, and it shows the member with the most uses, the newest on a tie. A pick of any number of a group picks the group. A member that the new sample lacks adds nothing, and the script names it on stderr. Two numbers with one key in a group count once. The script refuses a number in two groups. A group of one prompt typed once has fewer than 2 uses, so it is no repeated prompt.
 - The deterministic key cannot tell that `oki` and `okay` mean `ok`. So the agent groups them by meaning. `repeatedPrompts` counts by the key only, so it never holds the groups of the agent.
 - A repeated prompt shows its most used spelling, the newest on a tie.
-- The first group ranks by uses only. It has no length cap and no word check.
+- The first group ranks by uses only. Past the scrub, it has no cap.
 - The script keeps every prompt in the second group and judges none of them. The agent picks the frustrated ones: the developer sounds angry, annoyed or impatient with the agent, in any language. No swear word list, no `!!` or `??` rule and no capitals rule decides. Only the agent can judge the tone in any language. The skip rules of the skill still apply, and the agent picks none when no prompt reads as frustrated.
 - The upload sends a picked repeated prompt or group under `repeated`, and a picked prompt typed once under `frustrated`, in the top-level `quotes` of the payload. In schema `1.10.0`, the second group was the 10 newest prompts typed once, under `recent`. Up to schema `1.9.0`, the quotes sat in the Claude Code block, and the script picked the frustrated prompts by a swear word, a run of `!` or `?`, or no lower-case letter.
 - A candidate is a typed prompt. A slash command, bash mode input, a bare `exit` or `quit` and a prompt with pasted contents never become a candidate. A prompt with pasted contents still counts as a use of its text.
@@ -218,8 +218,12 @@ node skills/wrapped/scripts/build-profile.mjs --upload --group 1,4,9 --pick 1,2,
 12. Drop the result when it holds code punctuation, a word directly before `(`, a control character, an `@`, a slash or a backslash.
 13. Drop the result when it holds a token of 20 or more characters, or a hex run of 16 or more.
 14. Drop the result when it holds a token of 6 or more characters that mixes letters and digits. Also drop it for a token of 16 or more characters with a symbol or an inner capital.
+15. Drop the result when it holds more than 200 characters, `MAX_QUOTE_LENGTH`. The masks count with their own length.
+16. Drop the result when it holds anything but plain words, masks, spaces, common punctuation and emoji. A plain word holds letters and marks only, at most 16 of them. Its capital is the first letter, or every letter is a capital, as in `Fix` or `WHY`. Thus a digit, a symbol such as `#`, `%` or `_`, a word of 17 or more letters, or a word such as `xKq` drops the quote.
 
-A quote holds at most 1 000 characters, as step 1 says. A mask can be longer than the text that it hides, so the scrub drops a masked quote of more than 1 000 characters too. The schema holds the same cap. The schema refuses a control or format character, and an `@`, a slash, a backslash or their fullwidth forms. Thus the site refuses an unmasked email, URL or path too.
+Steps 15 and 16 are an allowlist. Steps 1 to 14 drop the known shapes of a secret. A secret of an unknown shape, such as a key with a new prefix, still holds a digit, a symbol, a long run of letters or mixed capitals, so step 16 drops it. Thus a key, a token or a generated password does not reach the agent that reads the candidates.
+
+A prompt holds at most 1 000 characters before the scrub, as step 1 says. A quote holds at most 200 characters after the masks, as step 15 says. A mask can be longer than the text that it hides, so step 15 counts the masked quote. The schema allows 1 000 characters, so the quotes of older versions stay valid. The schema refuses a control or format character, and an `@`, a slash, a backslash or their fullwidth forms. Thus the site refuses an unmasked email, URL or path too.
 
 `skills/wrapped/THIRD_PARTY_NOTICES` holds the gitleaks MIT licence.
 
@@ -228,11 +232,11 @@ A quote holds at most 1 000 characters, as step 1 says. A mask can be longer tha
 | Gap | Mitigation |
 | --- | --- |
 | The script holds 18 key prefixes. gitleaks holds over 200 rules. | The other drop steps catch most secrets with no known prefix. |
-| A secret of letters only, shorter than 20 characters and with no password word beside it, passes. | The agent skips anything private. |
+| A secret of plain words with no password word beside it passes, such as `hunter` or the passphrase `correct horse battery staple`. | Few generated secrets hold only plain words. The agent names a candidate by its number only, and skips a candidate that looks like a secret. |
 | The code check is a heuristic. Code with no punctuation that it knows passes. | The agent skips quotes with code. A quote is one line. |
 | A name of a person, a place, a company, a project or an address passes. | The agent skips quotes with names. File names and host names are masked. |
 | A secret split over two prompts passes. | Each quote is one prompt of one line. |
-| The scrub drops many harmless prompts, such as `make the tests pass`, and masks words such as `and/or`. | None needed. The scrub prefers to drop. |
+| The scrub drops many harmless prompts, such as `make the tests pass` and each prompt with a digit, such as `fix the 3 failing tests`. It masks words such as `and/or`. | None needed. The scrub prefers to drop. |
 | The password words cover only English, German, French, Italian, Portuguese, Turkish and some Spanish. | The agent skips private quotes. |
 | An agent phrase list holds the common forms only. A rare form or a typo does not count. | None needed. Each count is an estimate. A native speaker checks each list. |
 

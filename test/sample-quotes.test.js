@@ -9,6 +9,21 @@ import { runScript, SCRIPT } from './harness.js';
 // A sample of a few lines takes well under a second. A slow regex takes minutes.
 const SAMPLE_TIMEOUT_MS = 5000;
 
+const NUMBER_WORDS = [
+  'zero',
+  'one',
+  'two',
+  'three',
+  'four',
+  'five',
+  'six',
+  'seven',
+  'eight',
+  'nine',
+  'ten',
+  'eleven',
+];
+
 async function createMachine(context) {
   const home = await mkdtemp(join(tmpdir(), 'wrapped-sample-'));
 
@@ -266,8 +281,9 @@ test('drops a prompt that came with pasted contents', async (context) => {
 
 test('lists every repeated prompt by uses, then every prompt typed once, newest first', async (context) => {
   const machine = await createMachine(context);
-  const repeated = Array.from({ length: 11 }, (_, index) => `repeat number ${index}`);
-  const typedOnce = Array.from({ length: 12 }, (_, index) => `why ${index}?!`);
+  // A quote holds no digit, so the prompts differ by a number word.
+  const repeated = NUMBER_WORDS.slice(0, 11).map((word) => `repeat number ${word}`);
+  const typedOnce = NUMBER_WORDS.map((word) => `why ${word}?!`);
 
   const displays = [
     ...repeated.flatMap((prompt, index) => Array.from({ length: index + 2 }, () => prompt)),
@@ -291,32 +307,32 @@ test('lists every repeated prompt by uses, then every prompt typed once, newest 
     stdout,
     [
       'Repeated prompts:',
-      '1. (typed 12 times) repeat number 10',
-      '2. (typed 11 times) repeat number 9',
-      '3. (typed 10 times) repeat number 8',
-      '4. (typed 9 times) repeat number 7',
-      '5. (typed 8 times) repeat number 6',
-      '6. (typed 7 times) repeat number 5',
-      '7. (typed 6 times) repeat number 4',
-      '8. (typed 5 times) repeat number 3',
-      '9. (typed 4 times) repeat number 2',
-      '10. (typed 3 times) repeat number 1',
-      '11. (typed 2 times) repeat number 0',
+      '1. (typed 12 times) repeat number ten',
+      '2. (typed 11 times) repeat number nine',
+      '3. (typed 10 times) repeat number eight',
+      '4. (typed 9 times) repeat number seven',
+      '5. (typed 8 times) repeat number six',
+      '6. (typed 7 times) repeat number five',
+      '7. (typed 6 times) repeat number four',
+      '8. (typed 5 times) repeat number three',
+      '9. (typed 4 times) repeat number two',
+      '10. (typed 3 times) repeat number one',
+      '11. (typed 2 times) repeat number zero',
       'Prompts typed once:',
       '12. this damn test again',
       '13. WHY IS THIS RED',
-      '14. why 11?!',
-      '15. why 10?!',
-      '16. why 9?!',
-      '17. why 8?!',
-      '18. why 7?!',
-      '19. why 6?!',
-      '20. why 5?!',
-      '21. why 4?!',
-      '22. why 3?!',
-      '23. why 2?!',
-      '24. why 1?!',
-      '25. why 0?!',
+      '14. why eleven?!',
+      '15. why ten?!',
+      '16. why nine?!',
+      '17. why eight?!',
+      '18. why seven?!',
+      '19. why six?!',
+      '20. why five?!',
+      '21. why four?!',
+      '22. why three?!',
+      '23. why two?!',
+      '24. why one?!',
+      '25. why zero?!',
       '',
     ].join('\n'),
   );
@@ -347,11 +363,16 @@ test('never samples a prompt that the masks make longer than 1000 characters', a
   assert.equal(stdout, 'No candidate quotes.\n');
 });
 
-// Each prompt is about 900 characters long, so a page of 25 000 characters holds 27 or 28 of them.
+// Spells each digit of an index as a word, such as `one two` for 12. A quote holds no digit.
+function toNumberWords(index) {
+  return [...String(index)].map((digit) => NUMBER_WORDS[Number(digit)]).join(' ');
+}
+
+// Each prompt is about 200 characters long, so a page of 25 000 characters holds about 125 of them.
 async function writeLongPrompts(machine, count) {
   const prompts = Array.from(
     { length: count },
-    (_, index) => `prompt ${index} ${'why is this red again '.repeat(40).trim()}`,
+    (_, index) => `prompt ${toNumberWords(index)} ${'why is this red again '.repeat(8).trim()}`,
   );
 
   await writePromptHistory(
@@ -368,7 +389,7 @@ function listNumberedLines(page) {
 
 test('names the page count, and prints each page of whole prompts with numbers across the pages', async (context) => {
   const machine = await createMachine(context);
-  const prompts = await writeLongPrompts(machine, 100);
+  const prompts = await writeLongPrompts(machine, 450);
 
   const summary = await runSample(machine);
   const pages = [];
@@ -403,7 +424,7 @@ test('names the page count, and prints each page of whole prompts with numbers a
 test('prints a page from the saved sample and reads no history', async (context) => {
   const machine = await createMachine(context);
 
-  await writeLongPrompts(machine, 50);
+  await writeLongPrompts(machine, 200);
   await runSample(machine);
 
   const shown = await runSample(machine, ['--page', '2']);

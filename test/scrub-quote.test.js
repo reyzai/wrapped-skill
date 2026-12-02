@@ -1,7 +1,11 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 
-import { MAX_PROMPT_LENGTH, scrubQuote } from '../skills/wrapped/scripts/scrub-quote.mjs';
+import {
+  MAX_PROMPT_LENGTH,
+  MAX_QUOTE_LENGTH,
+  scrubQuote,
+} from '../skills/wrapped/scripts/scrub-quote.mjs';
 
 // Each fake secret joins its parts at run time, so no secret scanner flags this file.
 const SECRET_SHAPES = [
@@ -147,6 +151,16 @@ const DROPPED_PROMPTS = [
   { name: 'a spelled host', prompt: 'ssh into db dot internal dot acme' },
   { name: 'a spelled email address', prompt: 'mail me dev at example dot com' },
   { name: 'a host with a digit', prompt: 'deploy to prod-db-01 now' },
+  { name: 'a short digit run', prompt: 'my name is Ged and I live at 12 Baker Street London' },
+  { name: 'a lone digit', prompt: 'fix the 3 failing tests' },
+  { name: 'a word with an inner capital', prompt: ['use xKqv', 'TzpL now'].join('') },
+  { name: 'a word of more than 16 letters', prompt: ['use qwhvtzpkd', 'mrnbxlfg now'].join('') },
+  { name: 'a symbol between words', prompt: 'is it 50% done' },
+  { name: 'a hash sign', prompt: 'see issue #twelve' },
+  { name: 'a plus sign', prompt: 'add a+b please' },
+  { name: 'a tilde', prompt: 'this is so ~broken~' },
+  { name: 'an asterisk', prompt: 'make it *bold*' },
+  { name: 'an underscore', prompt: 'rename snake_case here' },
 ];
 
 const NORMALISED_PROMPTS = [
@@ -159,8 +173,16 @@ const NORMALISED_PROMPTS = [
 const ACCEPTED_PROMPTS = [
   'email Ayşe Yılmaz at ACME about the invoice',
   'tell John Smith from Globex the deal is off',
-  'my name is Ged and I live at 12 Baker Street London',
+  'my name is Ged and I live on Baker Street in London',
   'WHY IS THIS BROKEN 🔥🔥',
+  "don't touch it again!!",
+  'neden hâlâ çalışmıyor bu?!',
+  'ça ne marche toujours pas... pourquoi',
+  'warum geht das nicht – schon wieder',
+  '«non» ho detto',
+  '¿por qué otra vez?',
+  'Ugh 🤦🏽 again',
+  'well-known re-run',
   'Make the tests green',
   'please run the whole test suite again and tell me which of the checks still fail on this branch',
 ];
@@ -200,6 +222,22 @@ for (const prompt of ACCEPTED_PROMPTS) {
     assert.equal(scrubQuote(prompt), prompt);
   });
 }
+
+test('keeps a quote of plain words up to the quote bound', () => {
+  const word = 'why ';
+  const longest = word.repeat(MAX_QUOTE_LENGTH / word.length).trim();
+
+  assert.equal(scrubQuote(longest), longest);
+  assert.equal(scrubQuote(`${longest} red`), undefined);
+});
+
+test('counts the masks toward the quote bound', () => {
+  // Each `ab.cd` of 5 characters becomes `[path]` of 6.
+  const prompt = `see ${'ab.cd '.repeat(30).trim()}`;
+
+  assert.ok(prompt.length <= MAX_QUOTE_LENGTH);
+  assert.equal(scrubQuote(prompt), undefined);
+});
 
 test('keeps a masked quote unchanged when it scrubs it again', () => {
   const quote = scrubQuote('mail dev@example.com from src/cart.ts');

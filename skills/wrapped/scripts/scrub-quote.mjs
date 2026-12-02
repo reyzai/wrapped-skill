@@ -166,7 +166,7 @@ function isPlainWord(word) {
 
 // The allowlist step. A quote holds only plain words, the masks, spaces, common punctuation and
 // emoji. A digit, a symbol, a long word or a word with mixed cases drops it. Thus a key, a token or
-// a generated password does not reach the agent that reads the candidates.
+// a random password does not reach the agent that reads the candidates.
 function isPlainQuote(quote) {
   return (
     [...quote].length <= MAX_QUOTE_LENGTH &&

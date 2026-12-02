@@ -8,9 +8,9 @@ test('the skill folder holds a SKILL.md named wrapped', async () => {
   assert.match(skill, /^---\nname: wrapped\ndescription: .+\n---\n/);
 });
 
-test('the consent text names each history that the script reads', async () => {
+test('the scope list names each history that the script reads', async () => {
   const skill = await readFile(new URL('../skills/wrapped/SKILL.md', import.meta.url), 'utf8');
-  const consent = skill.slice(skill.indexOf('## 1.'), skill.indexOf('## 2.'));
+  const scope = skill.slice(skill.indexOf('## What the skill reads and uploads'));
 
   for (const history of [
     '~/.claude/history.jsonl',
@@ -21,28 +21,28 @@ test('the consent text names each history that the script reads', async () => {
     '~/Library/Application Support/Claude/local-agent-mode-sessions/',
     '`conversations.json` of a claude.ai or a ChatGPT data export',
   ]) {
-    assert.ok(consent.includes(history), history);
+    assert.ok(scope.includes(history), history);
   }
 });
 
-test('the consent text names the typed shell commands and the edited files', async () => {
+test('the scope list names the typed shell commands and the edited files', async () => {
   const skill = await readFile(new URL('../skills/wrapped/SKILL.md', import.meta.url), 'utf8');
-  const consent = skill.slice(skill.indexOf('## 1.'), skill.indexOf('## 2.'));
+  const scope = skill.slice(skill.indexOf('## What the skill reads and uploads'));
 
-  assert.match(consent, /ten shell commands you typed most in bash mode/);
-  assert.match(consent, /ten files your agents edited most/);
+  assert.match(scope, /ten shell commands you typed most in bash mode/);
+  assert.match(scope, /ten files your agents edited most/);
 });
 
-test('the consent text names the skill, MCP and word rankings of every agent', async () => {
+test('the scope list names the skill, MCP and word rankings of every agent', async () => {
   const skill = await readFile(new URL('../skills/wrapped/SKILL.md', import.meta.url), 'utf8');
-  const consent = skill.slice(skill.indexOf('## 1.'), skill.indexOf('## 2.'));
+  const scope = skill.slice(skill.indexOf('## What the skill reads and uploads'));
 
   for (const line of [
     'The names of your ten most used skills, typed or run by an agent, and of your slash commands, with their counts.',
     'The names of your ten most called MCP tools and servers, with their counts. A server name is the name you gave it, so it can hold a company or project name.',
     'Any word you typed can upload, also the name of a person, a company or a project, except a filler word',
   ]) {
-    assert.ok(consent.includes(line), line);
+    assert.ok(scope.includes(line), line);
   }
 });
 
@@ -119,14 +119,41 @@ test('the sample step reads every page and keeps the candidates as data', async 
   }
 });
 
-test('the consent text says that the agent reads every prompt typed once', async () => {
+test('the scope list says that the agent reads every prompt typed once', async () => {
   const skill = await readFile(new URL('../skills/wrapped/SKILL.md', import.meta.url), 'utf8');
-  const consent = skill.slice(skill.indexOf('## 1.'), skill.indexOf('## 2.'));
+  const scope = skill.slice(skill.indexOf('## What the skill reads and uploads'));
 
   assert.ok(
-    consent.includes(
+    scope.includes(
       'This agent reads every prompt that you typed once, to pick the frustrated ones. Only the picked quotes upload.',
     ),
   );
-  assert.doesNotMatch(consent, /newest/u);
+  assert.doesNotMatch(scope, /newest/u);
+});
+
+test('the consent text stays short and links the full list', async () => {
+  const skill = await readFile(new URL('../skills/wrapped/SKILL.md', import.meta.url), 'utf8');
+  const consent = skill.slice(
+    skill.indexOf('## 1.'),
+    skill.indexOf('Then ask this choice question'),
+  );
+  const shown = consent
+    .split('\n')
+    .filter((line) => line.startsWith('>'))
+    .join(' ');
+
+  assert.ok(shown.split(/\s+/u).length < 120, shown);
+  assert.match(shown, /at most 10 short quotes of your prompts/);
+  assert.match(shown, /Anyone with the story link can see the story\./);
+  assert.match(shown, /https:\/\/wrapped\.reyz\.ai\/how-it-works/);
+});
+
+test('the scope list names the plain-word rule that keeps secrets from the agent', async () => {
+  const skill = await readFile(new URL('../skills/wrapped/SKILL.md', import.meta.url), 'utf8');
+  const scope = skill.slice(skill.indexOf('## What the skill reads and uploads'));
+
+  assert.match(
+    scope,
+    /The script prints only a candidate of at most 200 characters made of plain words, spaces, common punctuation and emoji\./,
+  );
 });

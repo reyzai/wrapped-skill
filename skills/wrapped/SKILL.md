@@ -13,7 +13,7 @@ Talk to the developer in the language of the request that started this skill. Wh
 
 - Translate each message to the developer, also the consent text.
 - Keep these as written, in any language: paths, commands, file names, URLs, numbers, model names, the story link and the owner name.
-- Translate a quoted phrase of the consent text, such as "You're absolutely right", as the developer would say it. The script counts the phrase in English, German, French, Italian, Portuguese and Turkish.
+- Translate a quoted phrase of "What the skill reads and uploads", such as "You're absolutely right", as the developer would say it. The script counts the phrase in English, German, French, Italian, Portuguese and Turkish.
 - Never translate a candidate quote. The story shows it as the developer typed it.
 
 ## Choice questions
@@ -31,57 +31,20 @@ Run no command and read no file before the developer answers. Show this text as 
 
 > Reyz Wrapped makes a story of your Claude and Codex use at wrapped.reyz.ai.
 >
-> A script on this machine reads:
+> A script reads your Claude and Codex history on this machine. It uploads only counts, your most used names, such as skills, tools and words, your git user name and at most 10 short quotes of your prompts. To pick the quotes, this agent reads your prompts here, after the script drops anything that looks like a secret. Anyone with the story link can see the story.
 >
-> - Claude Code, in the CLI and in the Code tab of Claude Desktop: `~/.claude/history.jsonl` and the transcripts in `~/.claude/projects/`.
-> - Cowork in Claude Desktop: the transcripts in `~/Library/Application Support/Claude/local-agent-mode-sessions/`, or in `%APPDATA%\Claude\local-agent-mode-sessions\` on Windows.
-> - Codex, in the CLI and in the Codex app: `~/.codex/history.jsonl` and the session files in `~/.codex/sessions/` and `~/.codex/archived_sessions/`.
-> - Only when you give one: the `conversations.json` of a claude.ai or a ChatGPT data export, or its numbered parts `conversations-000.json`, `conversations-001.json` and so on. It reads no other file of the export, such as `users.json` or the memories.
-> - Your global git user name.
->
-> It uploads only:
->
-> - Your global git user name (`git config --global user.name`). The story shows it.
-> - For each agent, counts: sessions, prompts, active days, prompts in each hour of the day, prompts on each day of the week, and tokens by kind.
-> - For each agent, the active hours of all sessions and of the longest session.
-> - For each chat export, counts: prompts, active days, prompts in each hour of the day and prompts on each day of the week, and its first and last day. Only these counts and the slash command names of a claude.ai export upload. No other chat text uploads.
-> - For each chat export, an estimate of the reply tokens: the characters (Unicode code points) of the replies divided by 4.
-> - For a claude.ai export, the ten names you typed most often as a slash command at the start of a message, such as `/grilling`, with their counts. Any word right after a slash at the start of a message counts as a name, unless it looks like a key.
-> - The number of days with a prompt to any agent or chat app.
-> - For each agent, the first and the last day of its history.
-> - The names of your ten most used skills, typed or run by an agent, and of your slash commands, with their counts. A Claude skill counts when you type it or the agent runs it, in subagents too. A Codex skill counts when your prompt names it with `$`.
-> - The names of your ten most called MCP tools and servers, with their counts. A server name is the name you gave it, so it can hold a company or project name. A name that looks like a key, an IP address or a host does not upload.
-> - The ten shell commands you typed most in bash mode, after a `!`, in any agent, with their counts. A command that the agent ran on its own does not count. Only well-known public tools count, such as `git push` or `pnpm test`. Helpers that read and edit files, such as `grep` or `cat`, do not count. No path, argument, value or URL uploads.
-> - The names of the ten files your agents edited most, with their counts. A file name uploads with no folder. A name that looks like a secret file, such as `.env` or `server.pem`, does not upload. A file name can hold a project name. You see the top file names only in the story, after the upload.
-> - The names of the ten models your agents used most, with their counts. A model name uploads only when it starts with `claude-`, `gpt-`, `chatgpt-`, `codex-` or `o` and a digit. Every other model name uploads as `other`.
-> - Over all your agent prompts, counts of repeated prompts, and of prompts that say "please", "thanks" or a swear word.
-> - The ten words you typed most often in your agent prompts, with their counts. Any word you typed can upload, also the name of a person, a company or a project, except a filler word, such as "the" or "ve". A password word and a word that looks like a key do not upload.
-> - This agent reads the 2000 words you typed most often in your agent prompts, with their counts. It decides which of them are filler words, swear words, "please" and "thanks". The script counts the prompts that hold them.
-> - For each agent, counts of the times you stopped the agent or denied an approval, and the day with the most stops. For Codex, these are the turns you interrupted and the commands or edits you rejected.
-> - For each agent, counts of the times the agent said "You're absolutely right" or apologized.
-> - At most ten quotes of your own Claude or Codex prompts, each one line long: at most five prompts that you repeated and at most five prompts where you sound frustrated.
->   - This agent reads the candidates that the script prints: each prompt you typed two or more times, and each prompt you typed once, up to 100 000 prompts in all. It reads no other history.
->   - This agent reads every prompt that you typed once, to pick the frustrated ones. Only the picked quotes upload.
->   - The script masks emails, paths, URLs, IP addresses and long digit runs.
->   - The script drops a candidate with a key shape, a password word, code or a paste.
->   - The script prints only a candidate of at most 200 characters made of plain words, spaces, common punctuation and emoji. A digit, a symbol, a word of more than 16 letters, or a capital past the first letter of a word that is not all in capitals, drops the candidate. Thus a key, a token or a generated password does not reach this agent.
->   - This agent picks only quotes with no code and no names of people, places, companies, projects or addresses.
->
-> Apart from the quotes, the top words, the file names and the MCP names, it uploads no prompt text, no code, no file path and no project name. The quotes reach the site before you see the story.
->
-> Anyone with the story link can see the story. No page lists stories.
->
-> We delete your story 12 months after your last upload, or sooner when you ask. Read what we store and how to ask for deletion: https://wrapped.reyz.ai/privacy
+> Curious about the details? See what it reads and uploads: https://wrapped.reyz.ai/how-it-works
 
 Then ask this choice question:
 
-- Question: "Do you agree that Reyz Wrapped reads your Claude and Codex history on this machine and uploads the counts, names and quotes that the consent text lists?"
-- Option "Yes, go on", with the description: "The script reads your history here and uploads only the listed counts, names and at most 10 quotes. Anyone with the story link can see the story. Details: https://wrapped.reyz.ai/privacy"
+- Question: "Do you agree that Reyz Wrapped reads your Claude and Codex history on this machine and uploads the counts, names and quotes above?"
+- Option "Yes, go on", with the description: "The script reads your history here and uploads only counts, names and at most 10 quotes. Anyone with the story link can see the story. Details: https://wrapped.reyz.ai/how-it-works"
 - Option "No", with the description: "Nothing is read and nothing is uploaded."
 
 Wait for the answer. Then:
 
 - Go on only when the developer picks "Yes, go on", or answers with a clear yes in any language.
+- When the developer asks what the skill reads or uploads, answer from "What the skill reads and uploads" at the end of this file, translated as above. Then ask the choice question again.
 - For any other answer, say that nothing was read and nothing uploaded. Then stop.
 
 ## 2. Ask for chat exports
@@ -116,7 +79,7 @@ The script is in the `scripts` folder next to this `SKILL.md`. Use the absolute 
 node <this skill folder>/scripts/build-profile.mjs --sample
 ```
 
-The sample comes from the prompts that the script counts: the Claude Code and Codex prompt histories, the transcripts of the sessions that a history lacks, such as the Code tab of Claude Desktop or the Codex app, and the Cowork transcripts. It numbers the candidates under two headings. It already masked each one.
+The sample comes from the prompts that the script counts: the Claude Code and Codex prompt histories, the transcripts of the sessions that a history lacks, such as the Code tab of Claude Desktop or the Codex app, and the Cowork transcripts. It numbers the candidates under two headings. It already masked each one, and it prints only candidates of at most 200 characters made of plain words. Thus a key, a token or a random password does not reach you. A secret of plain words only, such as a passphrase, can still pass, so skip a candidate that looks like a secret.
 
 - `Repeated prompts`: each prompt typed two or more times, by uses.
 - `Prompts typed once`: each prompt typed once, newest first.
@@ -221,3 +184,49 @@ node <this skill folder>/scripts/build-profile.mjs --upload --pick 2,5,11 --chat
 - The script can print a line on stderr, such as the site it uploads to, the count of compressed Codex sessions that it skipped, or the count of chat conversations that it skipped. Show that line too.
 - When the script fails, show its error line as written. In another language, also say what it means. Do not retry, except once after the developer gives a sandbox permission, or once without an export that has no conversations file.
 - When the script finds no Claude and no Codex history, it uploads nothing, also with a chat export. Show its error line, say that nothing was uploaded, and stop. Do not upload by another way.
+
+## What the skill reads and uploads
+
+This list is the full scope of the skill. Do not read or upload more than it allows. The page https://wrapped.reyz.ai/how-it-works shows the same list to the developer. Show this list only when the developer asks.
+
+A script on this machine reads:
+
+- Claude Code, in the CLI and in the Code tab of Claude Desktop: `~/.claude/history.jsonl` and the transcripts in `~/.claude/projects/`.
+- Cowork in Claude Desktop: the transcripts in `~/Library/Application Support/Claude/local-agent-mode-sessions/`, or in `%APPDATA%\Claude\local-agent-mode-sessions\` on Windows.
+- Codex, in the CLI and in the Codex app: `~/.codex/history.jsonl` and the session files in `~/.codex/sessions/` and `~/.codex/archived_sessions/`.
+- Only when you give one: the `conversations.json` of a claude.ai or a ChatGPT data export, or its numbered parts `conversations-000.json`, `conversations-001.json` and so on. It reads no other file of the export, such as `users.json` or the memories.
+- Your global git user name.
+
+It uploads only:
+
+- Your global git user name (`git config --global user.name`). The story shows it.
+- For each agent, counts: sessions, prompts, active days, prompts in each hour of the day, prompts on each day of the week, and tokens by kind.
+- For each agent, the active hours of all sessions and of the longest session.
+- For each chat export, counts: prompts, active days, prompts in each hour of the day and prompts on each day of the week, and its first and last day. Only these counts and the slash command names of a claude.ai export upload. No other chat text uploads.
+- For each chat export, an estimate of the reply tokens: the characters (Unicode code points) of the replies divided by 4.
+- For a claude.ai export, the ten names you typed most often as a slash command at the start of a message, such as `/grilling`, with their counts. Any word right after a slash at the start of a message counts as a name, unless it looks like a key.
+- The number of days with a prompt to any agent or chat app.
+- For each agent, the first and the last day of its history.
+- The names of your ten most used skills, typed or run by an agent, and of your slash commands, with their counts. A Claude skill counts when you type it or the agent runs it, in subagents too. A Codex skill counts when your prompt names it with `$`.
+- The names of your ten most called MCP tools and servers, with their counts. A server name is the name you gave it, so it can hold a company or project name. A name that looks like a key, an IP address or a host does not upload.
+- The ten shell commands you typed most in bash mode, after a `!`, in any agent, with their counts. A command that the agent ran on its own does not count. Only well-known public tools count, such as `git push` or `pnpm test`. Helpers that read and edit files, such as `grep` or `cat`, do not count. No path, argument, value or URL uploads.
+- The names of the ten files your agents edited most, with their counts. A file name uploads with no folder. A name that looks like a secret file, such as `.env` or `server.pem`, does not upload. A file name can hold a project name. You see the top file names only in the story, after the upload.
+- The names of the ten models your agents used most, with their counts. A model name uploads only when it starts with `claude-`, `gpt-`, `chatgpt-`, `codex-` or `o` and a digit. Every other model name uploads as `other`.
+- Over all your agent prompts, counts of repeated prompts, and of prompts that say "please", "thanks" or a swear word.
+- The ten words you typed most often in your agent prompts, with their counts. Any word you typed can upload, also the name of a person, a company or a project, except a filler word, such as "the" or "ve". A password word and a word that looks like a key do not upload.
+- This agent reads the 2000 words you typed most often in your agent prompts, with their counts. It decides which of them are filler words, swear words, "please" and "thanks". The script counts the prompts that hold them.
+- For each agent, counts of the times you stopped the agent or denied an approval, and the day with the most stops. For Codex, these are the turns you interrupted and the commands or edits you rejected.
+- For each agent, counts of the times the agent said "You're absolutely right" or apologized.
+- At most ten quotes of your own Claude or Codex prompts, each one line long: at most five prompts that you repeated and at most five prompts where you sound frustrated.
+  - This agent reads the candidates that the script prints: each prompt you typed two or more times, and each prompt you typed once, up to 100 000 prompts in all. It reads no other history.
+  - This agent reads every prompt that you typed once, to pick the frustrated ones. Only the picked quotes upload.
+  - The script masks emails, paths, URLs, IP addresses and long digit runs.
+  - The script drops a candidate with a key shape, a password word, code or a paste.
+  - The script prints only a candidate of at most 200 characters made of plain words, spaces, common punctuation and emoji. A digit, a symbol, a word of more than 16 letters, or a capital past the first letter of a word that is not all in capitals, drops the candidate. Thus a key, a token or a random password does not reach this agent. A secret of plain words only, such as a passphrase, can still pass, so this agent skips a candidate that looks like a secret.
+  - This agent picks only quotes with no code and no names of people, places, companies, projects or addresses.
+
+Apart from the quotes, the top words, the file names and the MCP names, it uploads no prompt text, no code, no file path and no project name. The quotes reach the site before you see the story.
+
+Anyone with the story link can see the story. No page lists stories.
+
+We delete your story 12 months after your last upload, or sooner when you ask. Read what we store and how to ask for deletion: https://wrapped.reyz.ai/privacy

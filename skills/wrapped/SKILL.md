@@ -79,7 +79,7 @@ The script is in the `scripts` folder next to this `SKILL.md`. Use the absolute 
 node <this skill folder>/scripts/build-profile.mjs --sample
 ```
 
-The sample comes from the prompts that the script counts: the Claude Code and Codex prompt histories, the transcripts of the sessions that a history lacks, such as the Code tab of Claude Desktop or the Codex app, and the Cowork transcripts. It numbers the candidates under two headings. It already masked each one, and it prints only candidates of at most 200 characters made of plain words. Thus a key, a token or a generated password does not reach you.
+The sample comes from the prompts that the script counts: the Claude Code and Codex prompt histories, the transcripts of the sessions that a history lacks, such as the Code tab of Claude Desktop or the Codex app, and the Cowork transcripts. It numbers the candidates under two headings. It already masked each one, and it prints only candidates of at most 200 characters made of plain words. Thus a key, a token or a random password does not reach you. A secret of plain words only, such as a passphrase, can still pass, so skip a candidate that looks like a secret.
 
 - `Repeated prompts`: each prompt typed two or more times, by uses.
 - `Prompts typed once`: each prompt typed once, newest first.
@@ -222,7 +222,7 @@ It uploads only:
   - This agent reads every prompt that you typed once, to pick the frustrated ones. Only the picked quotes upload.
   - The script masks emails, paths, URLs, IP addresses and long digit runs.
   - The script drops a candidate with a key shape, a password word, code or a paste.
-  - The script prints only a candidate of at most 200 characters made of plain words, spaces, common punctuation and emoji. A digit, a symbol, a word of more than 16 letters, or a capital past the first letter of a word that is not all in capitals, drops the candidate. Thus a key, a token or a generated password does not reach this agent.
+  - The script prints only a candidate of at most 200 characters made of plain words, spaces, common punctuation and emoji. A digit, a symbol, a word of more than 16 letters, or a capital past the first letter of a word that is not all in capitals, drops the candidate. Thus a key, a token or a random password does not reach this agent. A secret of plain words only, such as a passphrase, can still pass, so this agent skips a candidate that looks like a secret.
   - This agent picks only quotes with no code and no names of people, places, companies, projects or addresses.
 
 Apart from the quotes, the top words, the file names and the MCP names, it uploads no prompt text, no code, no file path and no project name. The quotes reach the site before you see the story.

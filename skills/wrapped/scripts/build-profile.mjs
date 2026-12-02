@@ -22,7 +22,14 @@ import {
   ZSTD_EXTENSION,
 } from './history.mjs';
 import { hasAbsolutelyRight, hasApology } from './phrases.mjs';
-import { describeSample, PickError, pickQuotes, QuotePool } from './quotes.mjs';
+import {
+  describePageCount,
+  describePagePosition,
+  PickError,
+  pickQuotes,
+  QuotePool,
+  splitSampleIntoPages,
+} from './quotes.mjs';
 import { isControlCharacter, toSlashCommandName } from './scrub-quote.mjs';
 import {
   HELPER_COMMANDS,
@@ -32,7 +39,7 @@ import {
 import { describeWordSample, readWordMarks, WORD_MARKS, WordCounter } from './top-words.mjs';
 
 // The `$id` of `schema/profile.schema.json` holds the same version.
-export const SCHEMA_VERSION = '1.10.0';
+export const SCHEMA_VERSION = '1.11.0';
 
 // The schema holds the same cap.
 export const MAX_OWNER_NAME_LENGTH = 100;
@@ -1988,8 +1995,9 @@ function readOrigin() {
   return url.origin;
 }
 
-// Prints the sample for the agent and saves it. The pick reads the saved sample to map each number
-// to the text that the agent saw.
+// Saves the sample, and prints the words and the page count. Each page of quotes is a run of its own,
+// so each output stays inline. The pick reads the saved sample to map each number to the text that
+// the agent saw.
 async function writeSample(historyDirs) {
   const { person } = await readAgents(historyDirs);
   const candidates = person.toQuoteSample();
@@ -2000,7 +2008,8 @@ async function writeSample(historyDirs) {
     words: words.map(({ word }) => word),
   });
 
-  process.stdout.write(`${describeSample(candidates)}${describeWordSample(words)}`);
+  process.stdout.write(describeWordSample(words));
+  process.stdout.write(describePageCount(splitSampleIntoPages(candidates).length));
 }
 
 async function readSample(samplePath) {
@@ -2018,6 +2027,24 @@ async function readSample(samplePath) {
     candidates: Array.isArray(value?.candidates) ? value.candidates : [],
     words: Array.isArray(value?.words) ? value.words : [],
   };
+}
+
+// Reads no history, so each page keeps the numbers of the saved sample.
+async function printSamplePage(pageFlag) {
+  if (!/^[1-9]\d*$/u.test(pageFlag)) {
+    throw new PickError('Name a page by its number, such as --page 2.');
+  }
+
+  const { candidates } = await readSample(join(getConfigDir(), 'sample.json'));
+  const pages = splitSampleIntoPages(candidates);
+  const pageNumber = Number(pageFlag);
+
+  if (pageNumber > pages.length) {
+    throw new PickError(`The sample has no page ${pageNumber}.`);
+  }
+
+  process.stdout.write(pages[pageNumber - 1]);
+  process.stdout.write(describePagePosition(pageNumber, pages.length));
 }
 
 // Prints the story link only. The upload token stays in the file, out of the agent transcript.
@@ -2045,7 +2072,7 @@ async function uploadProfile(historyDirs, { groups, pick, ...wordMarkFlags }) {
 
   const { quotes, skippedNumbers } =
     pick === undefined
-      ? { quotes: { recent: [], repeated: [] }, skippedNumbers: [] }
+      ? { quotes: { frustrated: [], repeated: [] }, skippedNumbers: [] }
       : pickQuotes({ groups, pick }, shown.candidates, quoteCandidates);
 
   for (const number of skippedNumbers) {
@@ -2084,6 +2111,7 @@ async function runRequestedMode() {
     options: {
       ...Object.fromEntries(CHAT_APPS.map((chatApp) => [chatApp.flag, { type: 'string' }])),
       output: { type: 'string' },
+      page: { type: 'string' },
       group: { default: [], multiple: true, type: 'string' },
       pick: { type: 'string' },
       ...Object.fromEntries(WORD_MARKS.map((mark) => [mark, { type: 'string' }])),
@@ -2101,7 +2129,9 @@ async function runRequestedMode() {
     coworkSessionsDir: getCoworkSessionsDir(),
   };
 
-  if (options.sample) {
+  if (options.sample && options.page !== undefined) {
+    await printSamplePage(options.page);
+  } else if (options.sample) {
     await writeSample(historyDirs);
   } else if (options.upload) {
     await uploadProfile(historyDirs, {

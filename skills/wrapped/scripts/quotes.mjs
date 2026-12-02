@@ -5,24 +5,18 @@ import { scrubQuote } from './scrub-quote.mjs';
 // The schema holds the same cap.
 export const MAX_PICKED_QUOTES = 5;
 
-// The recent prompts make no claim of "most", so the newest few show.
-const MAX_RECENT_QUOTES = 10;
-
-// The spelling variants of a repeated prompt, such as `oki` beside `ok`, are short.
-const MAX_SHORT_PROMPT_WORDS = 3;
-
 // The pool keeps the uses of each distinct prompt. Past this bound, a new prompt evicts a prompt with
-// the fewest uses, the oldest first. The sample lists at most this many repeated and short prompts.
+// the fewest uses, the oldest first. The sample lists at most this many prompts.
 const MAX_POOLED_PROMPTS = 100_000;
+
+// Claude Code shows the output of a command inline up to about 30 000 characters. It saves a longer
+// output to a file and shows only a short preview. The bound keeps each page inline.
+const MAX_PAGE_CHARACTERS = 25_000;
 
 // The key folds case, Turkish letters typed as ASCII and letter runs, so one prompt can have many
 // spellings, such as `ok`, `OK` and `okkk`. Past this bound, a new spelling evicts the least used one,
 // so the most used spelling stays.
 const MAX_SPELLINGS_PER_PROMPT = 20;
-
-// The newest prompts stay apart from the pool. Many of them can be repeats, so the list keeps more
-// than the sample shows.
-export const MAX_NEWEST_PROMPTS = 1000;
 
 export class PickError extends Error {}
 
@@ -30,52 +24,11 @@ function compareNewestFirst(left, right) {
   return right.time - left.time || right.sequence - left.sequence;
 }
 
-// The pool evicts a prompt typed once first, so the newest prompts keep a list of their own. The
-// history comes oldest first, and Claude Code before Codex, so the list sorts each prompt by its time.
-export class NewestPrompts {
-  // Oldest first.
-  #uses = [];
-  #useByKey = new Map();
-
-  // A key keeps its newest use. A full list takes a new key only when it is newer than the oldest
-  // entry, and then drops that entry.
-  add(use) {
-    const kept = this.#useByKey.get(use.key);
-    const isFull = kept === undefined && this.#uses.length >= MAX_NEWEST_PROMPTS;
-
-    if (kept !== undefined && compareNewestFirst(use, kept) > 0) {
-      return;
-    }
-
-    if (isFull && compareNewestFirst(use, this.#uses[0]) > 0) {
-      return;
-    }
-
-    if (kept !== undefined) {
-      this.#uses.splice(this.#uses.indexOf(kept), 1);
-    }
-
-    if (isFull) {
-      this.#useByKey.delete(this.#uses.shift().key);
-    }
-
-    const index = this.#uses.findLastIndex((older) => compareNewestFirst(use, older) < 0) + 1;
-
-    this.#uses.splice(index, 0, use);
-    this.#useByKey.set(use.key, use);
-  }
-
-  listNewestFirst() {
-    return this.#uses.toReversed();
-  }
-}
-
 // The typed prompts that can become quotes. It keys each prompt as `repeatedPrompts` does, so the
 // uses of a quote and the repeat count agree.
 export class QuotePool {
   #usesByKey = new BoundedCounter(MAX_POOLED_PROMPTS);
   #entryByKey = new Map();
-  #newestPrompts = new NewestPrompts();
   #sequence = 0;
 
   // A prompt with a paste or an image counts as a use, but it never becomes the quote.
@@ -99,7 +52,7 @@ export class QuotePool {
       return;
     }
 
-    const use = { key, sequence: this.#sequence, text: quote, time };
+    const use = { sequence: this.#sequence, time };
 
     const entry = this.#entryByKey.get(key) ?? {
       lastUseBySpelling: new Map(),
@@ -110,12 +63,11 @@ export class QuotePool {
     entry.lastUseBySpelling.set(quote, use);
     entry.lastUse = use;
     this.#entryByKey.set(key, entry);
-    this.#newestPrompts.add(use);
   }
 
-  // Every repeated prompt in the pool, by uses. Then the newest prompts typed once. Then the other
-  // short prompts typed once, which the agent can group with a repeated one. Each shows its most
-  // used spelling and carries its key, so a pick finds it again. A tie lists the newest first.
+  // Every repeated prompt in the pool, by uses. Then every prompt typed once, newest first. A prompt
+  // that the pool evicted had the fewest uses, so the newest prompts typed once stay. Each shows its
+  // most used spelling and carries its key, so a pick finds it again. A tie lists the newest first.
   toSample() {
     const entries = [...this.#entryByKey]
       .map(([key, entry]) => ({ entry, key, uses: this.#usesByKey.get(key) }))
@@ -125,20 +77,7 @@ export class QuotePool {
       .filter(({ uses }) => uses > 1)
       .toSorted((left, right) => right.uses - left.uses);
 
-    // A prompt that the pool evicted had the fewest uses, so it counts as typed once.
-    const recent = this.#newestPrompts
-      .listNewestFirst()
-      .filter((use) => (this.#usesByKey.get(use.key) ?? 1) === 1)
-      .slice(0, MAX_RECENT_QUOTES);
-
-    const recentKeys = new Set(recent.map((use) => use.key));
-
-    const short = entries.filter(
-      ({ entry, key, uses }) =>
-        uses === 1 &&
-        !recentKeys.has(key) &&
-        QuotePool.#findMostUsedSpelling(entry).split(' ').length <= MAX_SHORT_PROMPT_WORDS,
-    );
+    const typedOnce = entries.filter(({ uses }) => uses === 1);
 
     return [
       ...repeated.map(({ entry, key, uses }) => ({
@@ -147,10 +86,9 @@ export class QuotePool {
         text: QuotePool.#findMostUsedSpelling(entry),
         uses,
       })),
-      ...recent.map(({ key, text }) => ({ key, kind: 'recent', text })),
-      ...short.map(({ entry, key }) => ({
+      ...typedOnce.map(({ entry, key }) => ({
         key,
-        kind: 'short',
+        kind: 'typedOnce',
         text: QuotePool.#findMostUsedSpelling(entry),
       })),
     ];
@@ -171,27 +109,63 @@ export class QuotePool {
 }
 
 const HEADING_BY_KIND = {
-  recent: 'Recent prompts:',
   repeated: 'Repeated prompts:',
-  short: 'Short prompts typed once:',
+  typedOnce: 'Prompts typed once:',
 };
 
-export function describeSample(candidates) {
-  const lines = [];
+function describeCandidate(candidate, number) {
+  return candidate.kind === 'repeated'
+    ? `${number}. (typed ${candidate.uses} times) ${candidate.text}`
+    : `${number}. ${candidate.text}`;
+}
+
+// Splits the numbered candidates into pages of whole prompts. The numbers run across the pages, so a
+// pick names a candidate of any page. Each page starts with the heading of its first candidate.
+export function splitSampleIntoPages(candidates) {
+  const pages = [];
+  let lines = [];
+  let pageCharacters = 0;
 
   for (const [index, candidate] of candidates.entries()) {
-    if (candidate.kind !== candidates[index - 1]?.kind) {
+    const line = describeCandidate(candidate, index + 1);
+
+    if (lines.length > 0 && pageCharacters + line.length > MAX_PAGE_CHARACTERS) {
+      pages.push(lines);
+      lines = [];
+      pageCharacters = 0;
+    }
+
+    if (lines.length === 0 || candidate.kind !== candidates[index - 1].kind) {
       lines.push(HEADING_BY_KIND[candidate.kind]);
     }
 
-    lines.push(
-      candidate.kind === 'repeated'
-        ? `${index + 1}. (typed ${candidate.uses} times) ${candidate.text}`
-        : `${index + 1}. ${candidate.text}`,
-    );
+    lines.push(line);
+    pageCharacters += line.length + 1;
   }
 
-  return lines.length === 0 ? 'No candidate quotes.\n' : `${lines.join('\n')}\n`;
+  if (lines.length > 0) {
+    pages.push(lines);
+  }
+
+  return pages.map((page) => `${page.join('\n')}\n`);
+}
+
+export function describePageCount(pageCount) {
+  if (pageCount === 0) {
+    return 'No candidate quotes.\n';
+  }
+
+  const pages = pageCount === 1 ? '1 page' : `${pageCount} pages`;
+
+  return `The candidate quotes fill ${pages}. Run the script with --sample --page 1 for the first page.\n`;
+}
+
+export function describePagePosition(pageNumber, pageCount) {
+  const position = `Page ${pageNumber} of ${pageCount}.`;
+
+  return pageNumber < pageCount
+    ? `${position} Run the script with --sample --page ${pageNumber + 1} for the next page.\n`
+    : `${position}\n`;
 }
 
 // The agent names the quotes and the words of the sample by their numbers, such as `--pick 1,4`.
@@ -227,7 +201,7 @@ function findFreshCandidate(number, shownCandidates, freshCandidates) {
   return freshCandidates.find((fresh) => fresh.key === shownKey);
 }
 
-// A recent or a short prompt was typed once.
+// A prompt typed once carries no uses.
 function countUses(candidate) {
   return candidate.uses ?? 1;
 }
@@ -291,7 +265,7 @@ export function pickQuotes({ groups, pick }, shownCandidates, freshCandidates) {
   );
 
   const picked = new Set();
-  const quotes = { recent: [], repeated: [] };
+  const quotes = { frustrated: [], repeated: [] };
 
   for (const number of parseQuoteNumbers(pick, 'pick', shownCandidates)) {
     const candidate =
@@ -300,12 +274,6 @@ export function pickQuotes({ groups, pick }, shownCandidates, freshCandidates) {
     if (candidate === undefined) {
       skippedNumbers.push(number);
       continue;
-    }
-
-    if (candidate.kind === 'short') {
-      throw new PickError(
-        `Quote ${number} is typed once. Group it with a prompt that means the same.`,
-      );
     }
 
     if (picked.has(candidate)) {
@@ -317,7 +285,7 @@ export function pickQuotes({ groups, pick }, shownCandidates, freshCandidates) {
     if (candidate.kind === 'repeated') {
       quotes.repeated.push({ text: candidate.text, uses: candidate.uses });
     } else {
-      quotes.recent.push(candidate.text);
+      quotes.frustrated.push(candidate.text);
     }
   }
 

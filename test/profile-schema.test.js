@@ -219,11 +219,34 @@ test('accepts a 1.10.0 profile with the counts of the person at the top level', 
   assert.ok(validateProfile(toProfileOf1100()), JSON.stringify(validateProfile.errors));
 });
 
-test('refuses the recent quotes under the key of 1.9.0 at the top level', () => {
+function toProfileOf1110() {
   const { quotes } = toProfileOf1100();
 
+  return {
+    ...toProfileOf1100(),
+    quotes: { frustrated: quotes.recent, repeated: quotes.repeated },
+    schemaVersion: '1.11.0',
+  };
+}
+
+test('accepts a 1.11.0 profile with the frustrated prompts at the top level', () => {
+  assert.ok(validateProfile(toProfileOf1110()), JSON.stringify(validateProfile.errors));
+});
+
+test('refuses top-level quotes that hold both the recent and the frustrated prompts', () => {
+  const { quotes } = toProfileOf1110();
+
   assert.equal(
-    validateProfile({ ...toProfileOf1100(), quotes: { frustrated: quotes.recent, repeated: [] } }),
+    validateProfile({ ...toProfileOf1110(), quotes: { ...quotes, recent: quotes.frustrated } }),
+    false,
+  );
+});
+
+test('refuses more frustrated prompts at the top level than the agent may pick', () => {
+  const frustrated = Array.from({ length: MAX_PICKED_QUOTES + 1 }, (_, index) => `why ${index}`);
+
+  assert.equal(
+    validateProfile({ ...toProfileOf1110(), quotes: { frustrated, repeated: [] } }),
     false,
   );
 });
@@ -637,7 +660,8 @@ test('agrees with the script on the version, the name pattern and the caps', () 
     QUOTE_PATTERN.source.replace('[^', String.raw`[^\u0000-\u001f\u007f`),
   );
   assert.equal(SCHEMA.$defs.repeatedQuotes.maxItems, MAX_PICKED_QUOTES);
-  assert.equal(SCHEMA.$defs.quotes.properties.recent.maxItems, MAX_PICKED_QUOTES);
+  assert.equal(SCHEMA.$defs.quotes.properties.frustrated.maxItems, MAX_PICKED_QUOTES);
+  assert.equal(SCHEMA.$defs.recentQuotes.properties.recent.maxItems, MAX_PICKED_QUOTES);
   assert.equal(SCHEMA.$defs.legacyQuotes.properties.frustrated.maxItems, MAX_PICKED_QUOTES);
   assert.equal(SCHEMA.$defs.quote.maxLength, MAX_PROMPT_LENGTH);
   assert.equal(SCHEMA.$defs.word.maxLength, MAX_WORD_LENGTH);

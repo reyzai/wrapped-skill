@@ -40,4 +40,9 @@ pnpm test
 - We squash-merge, so the title of the pull request becomes the commit message on `main`. Write it as a [Conventional Commit](https://www.conventionalcommits.org), such as `fix(wrapped): count no bare exit or quit as a prompt`.
 - CI runs `pnpm lint`, and `pnpm test` on Node.js 20, 22, 24 and 26.
 
+## Releases
+
+1. Tag the release on `main` as `vX.Y.Z`, and publish it on the [Releases](https://github.com/reyzai/wrapped-skill/releases) page.
+2. Open a pull request that sets the pinned tag in the install example of `README.md` to the new tag.
+
 By contributing, you agree that your contributions are licensed under the [MIT License](LICENSE).

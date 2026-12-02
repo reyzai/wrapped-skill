@@ -33,7 +33,7 @@ The [skills CLI](https://github.com/vercel-labs/skills) installs it for Claude C
 To pin a release, add its tag:
 
 ```sh
-npx skills add reyzai/wrapped-skill@v1.0.0 --skill wrapped -g
+npx skills add reyzai/wrapped-skill@v1.2.0 --skill wrapped -g
 ```
 
 Then ask your agent for your Wrapped, in the terminal or in the desktop app. You can also start the skill by its name: `/wrapped` in Claude Code, `$wrapped` in Codex.

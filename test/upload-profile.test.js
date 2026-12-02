@@ -74,8 +74,8 @@ async function createMachineWithPrompts(context, displays) {
   return { ...machine, claudeConfigDir };
 }
 
-async function sample(machine) {
-  return runScript(process.execPath, [SCRIPT, '--sample'], {
+async function sample(machine, extraArgs = []) {
+  return runScript(process.execPath, [SCRIPT, '--sample', ...extraArgs], {
     env: {
       CLAUDE_CONFIG_DIR: machine.claudeConfigDir,
       HOME: machine.home,
@@ -84,11 +84,13 @@ async function sample(machine) {
   });
 }
 
+// Gives the candidates of page 1 without its page line.
 async function sampleQuotes(machine) {
-  const { stdout } = await sample(machine);
-  const [quoteSample] = stdout.split('Most used words:\n');
+  await sample(machine);
 
-  return quoteSample;
+  const { stdout } = await sample(machine, ['--page', '1']);
+
+  return stdout.replace(/Page 1 of \d+\.[^\n]*\n$/u, '');
 }
 
 async function upload(machine, site, extraArgs = []) {
@@ -207,10 +209,10 @@ test('a plain upload sends no quotes', async (context) => {
 
   await upload(machine, site);
 
-  assert.deepEqual(site.requests[0].body.quotes, { recent: [], repeated: [] });
+  assert.deepEqual(site.requests[0].body.quotes, { frustrated: [], repeated: [] });
 });
 
-test('an upload sends the quotes the agent picked from the sample and forgets the sample', async (context) => {
+test('an upload sends a picked repeated prompt as repeated, a picked prompt typed once as frustrated, and forgets the sample', async (context) => {
   const machine = await createMachineWithPrompts(context, [
     'run the tests',
     'fix it',
@@ -235,14 +237,14 @@ test('an upload sends the quotes the agent picked from the sample and forgets th
       'Repeated prompts:',
       '1. (typed 3 times) run the tests',
       '2. (typed 2 times) fix it',
-      'Recent prompts:',
+      'Prompts typed once:',
       '3. why is it red?!',
       '4. WHAT IS THIS MESS',
       '',
     ].join('\n'),
   );
   assert.deepEqual(request.body.quotes, {
-    recent: ['WHAT IS THIS MESS'],
+    frustrated: ['WHAT IS THIS MESS'],
     repeated: [{ text: 'run the tests', uses: 3 }],
   });
   assert.ok(validateProfile(request.body), JSON.stringify(validateProfile.errors));
@@ -260,7 +262,7 @@ test('an upload keeps a masked quote as the sample showed it', async (context) =
 
   assert.equal(stdout, 'Repeated prompts:\n1. (typed 2 times) mail [email] now\n');
   assert.deepEqual(site.requests[0].body.quotes, {
-    recent: [],
+    frustrated: [],
     repeated: [{ text: 'mail [email] now', uses: 2 }],
   });
 });
@@ -275,26 +277,34 @@ test('a group sums the uses of the prompts that mean the same and shows the most
 
   assert.equal(stdout, 'Repeated prompts:\n1. (typed 3 times) ok\n2. (typed 2 times) oki\n');
   assert.deepEqual(site.requests[0].body.quotes, {
-    recent: [],
+    frustrated: [],
     repeated: [{ text: 'ok', uses: 5 }],
   });
 });
 
-test('a group of one short prompt typed once stays out of the repeated quotes', async (context) => {
-  const newerPrompts = Array.from({ length: 10 }, (_, index) => `why is test ${index} red`);
-  const machine = await createMachineWithPrompts(context, ['ok go', ...newerPrompts]);
+test('a group of a repeated prompt and a prompt typed once uploads as one repeated prompt', async (context) => {
+  const machine = await createMachineWithPrompts(context, ['ok', 'oki', 'ok']);
   const site = await startSite(context, [201]);
 
   const stdout = await sampleQuotes(machine);
 
-  await assert.rejects(upload(machine, site, ['--group', '11', '--pick', '11']), (error) => {
-    assert.match(error.stderr, /Quote 11 is typed once/u);
+  await upload(machine, site, ['--group', '1,2', '--pick', '2']);
 
-    return true;
+  assert.equal(stdout, 'Repeated prompts:\n1. (typed 2 times) ok\nPrompts typed once:\n2. oki\n');
+  assert.deepEqual(site.requests[0].body.quotes, {
+    frustrated: [],
+    repeated: [{ text: 'ok', uses: 3 }],
   });
+});
 
-  assert.match(stdout, /Short prompts typed once:\n11\. ok go\n/u);
-  assert.equal(site.requests.length, 0);
+test('a group of one prompt typed once stays out of the repeated quotes', async (context) => {
+  const machine = await createMachineWithPrompts(context, ['ok go']);
+  const site = await startSite(context, [201]);
+
+  await sample(machine);
+  await upload(machine, site, ['--group', '1', '--pick', '1']);
+
+  assert.deepEqual(site.requests[0].body.quotes, { frustrated: ['ok go'], repeated: [] });
 });
 
 test('a group number that the new sample lacks adds no uses', async (context) => {
@@ -315,7 +325,7 @@ test('a group number that the new sample lacks adds no uses', async (context) =>
   const { stderr } = await upload(machine, site, ['--group', '1,2', '--pick', '1']);
 
   assert.deepEqual(site.requests[0].body.quotes, {
-    recent: [],
+    frustrated: [],
     repeated: [{ text: 'ok', uses: 3 }],
   });
   assert.match(stderr, /Quote 2 is not in the history now/u);
@@ -335,7 +345,7 @@ test('an edited sample file uploads nothing new', async (context) => {
 
   const candidates = [
     { ...saved.candidates[0], text: 'any text the agent wrote', uses: 999_999 },
-    { key: 'a key that no prompt has', kind: 'recent', text: 'any text the agent wrote' },
+    { key: 'a key that no prompt has', kind: 'typedOnce', text: 'any text the agent wrote' },
   ];
 
   await writeFile(machine.samplePath, JSON.stringify({ ...saved, candidates }));
@@ -343,7 +353,7 @@ test('an edited sample file uploads nothing new', async (context) => {
   const { stderr } = await upload(machine, site, ['--pick', '1,2']);
 
   assert.deepEqual(site.requests[0].body.quotes, {
-    recent: [],
+    frustrated: [],
     repeated: [{ text: 'run the tests', uses: 2 }],
   });
   assert.match(stderr, /Quote 2 is not in the history now/u);
@@ -372,21 +382,27 @@ for (const { name, pick, message } of [
   });
 }
 
-test('an upload refuses more than five quotes of a kind', async (context) => {
-  const prompts = ['one', 'two', 'three', 'four', 'five', 'six'].map((word) => `say ${word}`);
-  const machine = await createMachineWithPrompts(context, [...prompts, ...prompts]);
-  const site = await startSite(context, []);
+for (const { kind, typings } of [
+  { kind: 'repeated prompts', typings: 2 },
+  { kind: 'prompts typed once', typings: 1 },
+]) {
+  test(`an upload refuses more than five ${kind}`, async (context) => {
+    const prompts = ['one', 'two', 'three', 'four', 'five', 'six'].map((word) => `say ${word}`);
+    const displays = Array.from({ length: typings }, () => prompts).flat();
+    const machine = await createMachineWithPrompts(context, displays);
+    const site = await startSite(context, []);
 
-  await sample(machine);
+    await sample(machine);
 
-  await assert.rejects(upload(machine, site, ['--pick', '1,2,3,4,5,6']), (error) => {
-    assert.match(error.stderr, /at most 5 quotes of each kind/u);
+    await assert.rejects(upload(machine, site, ['--pick', '1,2,3,4,5,6']), (error) => {
+      assert.match(error.stderr, /at most 5 quotes of each kind/u);
 
-    return true;
+      return true;
+    });
+
+    assert.equal(site.requests.length, 0);
   });
-
-  assert.equal(site.requests.length, 0);
-});
+}
 
 test('an upload refuses a pick when no sample exists', async (context) => {
   const machine = await createMachine(context);

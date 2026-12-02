@@ -29,8 +29,8 @@ async function writePromptHistory(machine, entries) {
   await writeFile(join(machine.claudeConfigDir, 'history.jsonl'), `${lines.join('\n')}\n`);
 }
 
-async function sample(machine, timeout = SAMPLE_TIMEOUT_MS) {
-  const { stdout } = await runScript(process.execPath, [SCRIPT, '--sample'], {
+async function runSample(machine, extraArgs = [], timeout = SAMPLE_TIMEOUT_MS) {
+  const { stdout } = await runScript(process.execPath, [SCRIPT, '--sample', ...extraArgs], {
     env: {
       CLAUDE_CONFIG_DIR: machine.claudeConfigDir,
       HOME: machine.claudeConfigDir,
@@ -39,9 +39,20 @@ async function sample(machine, timeout = SAMPLE_TIMEOUT_MS) {
     timeout,
   });
 
-  const [quoteSample] = stdout.split('Most used words:\n');
+  return stdout;
+}
 
-  return quoteSample;
+// Gives the candidates of page 1 without its page line.
+async function sample(machine, timeout = SAMPLE_TIMEOUT_MS) {
+  const summary = await runSample(machine, [], timeout);
+
+  if (summary.endsWith('No candidate quotes.\n')) {
+    return 'No candidate quotes.\n';
+  }
+
+  const page = await runSample(machine, ['--page', '1'], timeout);
+
+  return page.replace(/Page 1 of \d+\.[^\n]*\n$/u, '');
 }
 
 async function sampleTwiceTyped(context, prompt) {
@@ -119,7 +130,7 @@ test('samples the typed prompts of a Claude Desktop session that the prompt hist
       'Repeated prompts:',
       '1. (typed 2 times) fix the layout',
       '2. (typed 2 times) deploy the staging build',
-      'Recent prompts:',
+      'Prompts typed once:',
       '3. make the chart colors calmer',
       '',
     ].join('\n'),
@@ -214,12 +225,12 @@ test('shows no bare exit as a repeated prompt', async (context) => {
   assert.equal(stdout, 'No candidate quotes.\n');
 });
 
-test('samples a calm prompt typed once as a recent prompt', async (context) => {
+test('lists a calm prompt typed once under the prompts typed once', async (context) => {
   const machine = await createMachine(context);
 
   await writePromptHistory(machine, [{ display: 'make the login page load faster' }]);
 
-  assert.equal(await sample(machine), 'Recent prompts:\n1. make the login page load faster\n');
+  assert.equal(await sample(machine), 'Prompts typed once:\n1. make the login page load faster\n');
 });
 
 test('ranks a long repeated prompt first when it has the most uses', async (context) => {
@@ -253,14 +264,14 @@ test('drops a prompt that came with pasted contents', async (context) => {
   assert.equal(await sample(machine), 'No candidate quotes.\n');
 });
 
-test('samples every repeated prompt, the ten newest other ones and the short ones typed once', async (context) => {
+test('lists every repeated prompt by uses, then every prompt typed once, newest first', async (context) => {
   const machine = await createMachine(context);
   const repeated = Array.from({ length: 11 }, (_, index) => `repeat number ${index}`);
-  const recent = Array.from({ length: 11 }, (_, index) => `why ${index}?!`);
+  const typedOnce = Array.from({ length: 12 }, (_, index) => `why ${index}?!`);
 
   const displays = [
     ...repeated.flatMap((prompt, index) => Array.from({ length: index + 2 }, () => prompt)),
-    ...recent,
+    ...typedOnce,
     'WHY IS THIS RED',
     'this damn test again',
     '/clear',
@@ -291,27 +302,27 @@ test('samples every repeated prompt, the ten newest other ones and the short one
       '9. (typed 4 times) repeat number 2',
       '10. (typed 3 times) repeat number 1',
       '11. (typed 2 times) repeat number 0',
-      'Recent prompts:',
+      'Prompts typed once:',
       '12. this damn test again',
       '13. WHY IS THIS RED',
-      '14. why 10?!',
-      '15. why 9?!',
-      '16. why 8?!',
-      '17. why 7?!',
-      '18. why 6?!',
-      '19. why 5?!',
-      '20. why 4?!',
-      '21. why 3?!',
-      'Short prompts typed once:',
-      '22. why 2?!',
-      '23. why 1?!',
-      '24. why 0?!',
+      '14. why 11?!',
+      '15. why 10?!',
+      '16. why 9?!',
+      '17. why 8?!',
+      '18. why 7?!',
+      '19. why 6?!',
+      '20. why 5?!',
+      '21. why 4?!',
+      '22. why 3?!',
+      '23. why 2?!',
+      '24. why 1?!',
+      '25. why 0?!',
       '',
     ].join('\n'),
   );
 });
 
-test('samples the newest prompts as recent after the quote pool is full', async (context) => {
+test('lists the newest prompt typed once after the quote pool is full', async (context) => {
   const machine = await createMachine(context);
   // A prompt with a paste fills the pool as a use, but it skips the scrub and has no word to count.
   // So the fill stays cheap.
@@ -325,7 +336,7 @@ test('samples the newest prompts as recent after the quote pool is full', async 
   // The script reads 100 000 lines here, which takes seconds on a busy CI runner.
   const [heading, newest] = (await sample(machine, 60_000)).split('\n');
 
-  assert.equal(heading, 'Recent prompts:');
+  assert.equal(heading, 'Prompts typed once:');
   assert.equal(newest, '1. why is the newest one red');
 });
 
@@ -335,3 +346,111 @@ test('never samples a prompt that the masks make longer than 1000 characters', a
 
   assert.equal(stdout, 'No candidate quotes.\n');
 });
+
+// Each prompt is about 900 characters long, so a page of 25 000 characters holds 27 or 28 of them.
+async function writeLongPrompts(machine, count) {
+  const prompts = Array.from(
+    { length: count },
+    (_, index) => `prompt ${index} ${'why is this red again '.repeat(40).trim()}`,
+  );
+
+  await writePromptHistory(
+    machine,
+    prompts.map((display) => ({ display })),
+  );
+
+  return prompts;
+}
+
+function listNumberedLines(page) {
+  return page.split('\n').filter((line) => /^\d+\. /u.test(line));
+}
+
+test('names the page count, and prints each page of whole prompts with numbers across the pages', async (context) => {
+  const machine = await createMachine(context);
+  const prompts = await writeLongPrompts(machine, 100);
+
+  const summary = await runSample(machine);
+  const pages = [];
+
+  for (const pageNumber of ['1', '2', '3', '4']) {
+    pages.push(await runSample(machine, ['--page', pageNumber]));
+  }
+
+  const lines = pages.flatMap((page) => listNumberedLines(page));
+  const expected = prompts.toReversed().map((prompt, index) => `${index + 1}. ${prompt}`);
+
+  assert.match(summary, /^Most used words:\n/u);
+  assert.match(
+    summary,
+    /\nThe candidate quotes fill 4 pages\. Run the script with --sample --page 1 for the first page\.\n$/u,
+  );
+  assert.deepEqual(lines, expected);
+  assert.match(pages[1], /^Prompts typed once:\n/u);
+  assert.match(
+    pages[0],
+    /\nPage 1 of 4\. Run the script with --sample --page 2 for the next page\.\n$/u,
+  );
+  assert.match(pages[3], /\nPage 4 of 4\.\n$/u);
+
+  for (const page of pages) {
+    const characters = listNumberedLines(page).join('\n').length;
+
+    assert.ok(characters <= 25_000, `${characters} characters`);
+  }
+});
+
+test('prints a page from the saved sample and reads no history', async (context) => {
+  const machine = await createMachine(context);
+
+  await writeLongPrompts(machine, 50);
+  await runSample(machine);
+
+  const shown = await runSample(machine, ['--page', '2']);
+
+  await rm(join(machine.claudeConfigDir, 'history.jsonl'));
+
+  const reread = await runSample(machine, ['--page', '2']);
+
+  assert.match(shown, /^Prompts typed once:\n\d+\. prompt /u);
+  assert.equal(reread, shown);
+});
+
+for (const { message, name, page, saved } of [
+  {
+    message: /^The sample has no page 2\.\n$/u,
+    name: 'a page past the sample',
+    page: '2',
+    saved: true,
+  },
+  {
+    message: /^Name a page by its number, such as --page 2\.\n$/u,
+    name: 'a page that is no number',
+    page: '0',
+    saved: true,
+  },
+  {
+    message: /Run the script with --sample first\.\n$/u,
+    name: 'a page with no saved sample',
+    page: '1',
+    saved: false,
+  },
+]) {
+  test(`prints one error line for ${name}`, async (context) => {
+    const machine = await createMachine(context);
+
+    await writePromptHistory(machine, [{ display: 'make the login page load faster' }]);
+
+    if (saved) {
+      await runSample(machine);
+    }
+
+    await assert.rejects(runSample(machine, ['--page', page]), (error) => {
+      assert.equal(error.code, 1);
+      assert.equal(error.stdout, '');
+      assert.match(error.stderr, message);
+
+      return true;
+    });
+  });
+}

@@ -1,6 +1,6 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
-  "$id": "https://wrapped.reyz.ai/schemas/profile/1.10.0.json",
+  "$id": "https://wrapped.reyz.ai/schemas/profile/1.11.0.json",
   "title": "Profile",
   "description": "The owner name, and the numbers and name lists that the wrapped skill computes from the local history of each coding agent, and from each chat data export that the developer passes. Each agent and each chat app has its own block for its prompts, sessions, tokens, stops and agent phrases. From 1.10.0, the counts of the person over every agent sit at the top level: the prompt counts, the top words, the quotes and the rankings of skills, commands, typed shell commands, models, edited files and MCP tools. The agent picks each quote from a sample, and the script masks it. A top word is any word of a prompt that the agent did not mark as a filler word, and no password word or key. Apart from the quotes, the words, the file names and the MCP server names, the payload holds no prompt text, no path and no project name.",
   "type": "object",
@@ -20,7 +20,8 @@
         "1.7.0",
         "1.8.0",
         "1.9.0",
-        "1.10.0"
+        "1.10.0",
+        "1.11.0"
       ]
     },
     "ownerName": {
@@ -83,8 +84,15 @@
       "description": "The MCP tool calls of every agent, by server. A server name is the name that the developer gave it. Added in 1.10.0."
     },
     "quotes": {
-      "$ref": "#/$defs/quotes",
-      "description": "The quotes that the agent picked from the prompts of every agent. Added at the top level in 1.10.0. Up to 1.9.0, the claudeCode block held them, from Claude Code only."
+      "description": "The quotes that the agent picked from the prompts of every agent. Added at the top level in 1.10.0. Up to 1.9.0, the claudeCode block held them, from Claude Code only. From 1.11.0, `frustrated` replaces `recent`.",
+      "oneOf": [
+        {
+          "$ref": "#/$defs/quotes"
+        },
+        {
+          "$ref": "#/$defs/recentQuotes"
+        }
+      ]
     },
     "claudeCode": {
       "$ref": "#/$defs/claudeCode"
@@ -374,7 +382,26 @@
       }
     },
     "quotes": {
-      "description": "The quotes that the agent picked, at most five of each kind. Added at the top level in 1.10.0.",
+      "description": "The quotes that the agent picked, at most five of each kind. Added in 1.11.0.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["repeated", "frustrated"],
+      "properties": {
+        "repeated": {
+          "$ref": "#/$defs/repeatedQuotes"
+        },
+        "frustrated": {
+          "description": "Prompts typed once that the agent judged frustrated: the developer sounds angry, annoyed or impatient with the agent, in any language. The script applies no word or punctuation rule. The agent reads every prompt typed once to judge them.",
+          "type": "array",
+          "maxItems": 5,
+          "items": {
+            "$ref": "#/$defs/quote"
+          }
+        }
+      }
+    },
+    "recentQuotes": {
+      "description": "The quotes of 1.10.0 at the top level, at most five of each kind.",
       "type": "object",
       "additionalProperties": false,
       "required": ["repeated", "recent"],
@@ -383,7 +410,7 @@
           "$ref": "#/$defs/repeatedQuotes"
         },
         "recent": {
-          "description": "The newest prompts that are not in `repeated`. The agent skips a prompt of filler words only. Up to 1.9.0, the claudeCode block held them under `frustrated`.",
+          "description": "In 1.10.0, the newest prompts that are not in `repeated`. The agent skipped a prompt of filler words only. Up to 1.9.0, the claudeCode block held them under `frustrated`. From 1.11.0, top-level `frustrated` replaces them.",
           "type": "array",
           "maxItems": 5,
           "items": {

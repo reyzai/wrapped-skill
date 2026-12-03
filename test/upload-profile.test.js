@@ -78,7 +78,10 @@ async function sample(machine, extraArgs = []) {
   return runScript(process.execPath, [SCRIPT, '--sample', ...extraArgs], {
     env: {
       CLAUDE_CONFIG_DIR: machine.claudeConfigDir,
+      GIT_CONFIG_GLOBAL: machine.gitConfigPath,
+      GIT_CONFIG_NOSYSTEM: '1',
       HOME: machine.home,
+      PATH: process.env.PATH,
       XDG_CONFIG_HOME: join(machine.home, 'config'),
     },
   });
@@ -192,6 +195,39 @@ test('a machine with no global git user name uploads no owner name', async (cont
 
   assert.equal(Object.hasOwn(site.requests[0].body, 'ownerName'), false);
   assert.match(stdout, /^Owner name: none\./mu);
+});
+
+test('a git user name in an included file of the global config uploads as the owner name', async (context) => {
+  const machine = await createMachine(context, '[include]\n\tpath = identity\n');
+  const site = await startSite(context, [201]);
+
+  await writeFile(join(machine.home, 'identity'), '[user]\n\tname = Grace Hopper\n');
+
+  const { stdout } = await upload(machine, site);
+
+  assert.equal(site.requests[0].body.ownerName, 'Grace Hopper');
+  assert.match(stdout, /^Owner name: Grace Hopper$/mu);
+});
+
+test('the sample names the owner before the upload, or says that the machine has none', async (context) => {
+  const named = await createMachine(context);
+  const nameless = await createMachine(context, '');
+
+  const { stdout: namedSummary } = await sample(named);
+  const { stdout: namelessSummary } = await sample(nameless);
+
+  assert.match(namedSummary, /^Owner name: Ada Lovelace\n/u);
+  assert.match(namelessSummary, /^Owner name: none\./u);
+});
+
+test('a typed owner name uploads in place of the git user name', async (context) => {
+  const machine = await createMachine(context, '');
+  const site = await startSite(context, [201]);
+
+  const { stdout } = await upload(machine, site, ['--owner-name=  -Ada\u202E Lovelace  ']);
+
+  assert.equal(site.requests[0].body.ownerName, '-Ada Lovelace');
+  assert.match(stdout, /^Owner name: -Ada Lovelace$/mu);
 });
 
 test('a machine with no history uploads nothing and exits with an error', async (context) => {

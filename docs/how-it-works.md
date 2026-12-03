@@ -380,7 +380,9 @@ node skills/wrapped/scripts/build-profile.mjs --upload
 
 - With no `--pick`, the payload holds no quotes.
 
-- The script adds the global git user name (`git config --global user.name`) to the payload as `ownerName`. A machine with no name uploads none.
+- The script adds the global git user name (`git config --global --includes user.name`) to the payload as `ownerName`. `--includes` reads a name in an `[include]` file of the global config too.
+- `--sample` prints the owner name on its first line, or `Owner name: none.` when git has none. Then the agent asks the developer for a name, and passes it with `--owner-name`. A typed name takes the place of the git name.
+- The script drops control and format characters from the name, and keeps at most 100 characters. A machine with no name, and no typed name, uploads none.
 - The first upload sends `POST /api/profiles`. The site answers a slug and an upload token.
 - The script saves the slug and the token in `reyz-wrapped/uploads.json` in the user config folder: `$XDG_CONFIG_HOME` or `~/.config`, and `%APPDATA%` on Windows.
 - The script writes each file to a new file and renames it, so a stopped run never leaves half a file. On macOS and Linux it sets mode 0600 on the file and 0700 on the folder each time. On Windows the mode has no effect, and the ACL of `%APPDATA%` protects the file.

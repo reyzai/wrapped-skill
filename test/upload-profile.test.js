@@ -84,13 +84,19 @@ async function sample(machine, extraArgs = []) {
   });
 }
 
-// Gives the candidates of page 1 without its page line.
+// Gives the candidates of every page without the page lines.
 async function sampleQuotes(machine) {
-  await sample(machine);
+  const { stdout: summary } = await sample(machine);
+  const pageCount = summary.match(/^Page \d+: /gmu)?.length ?? 0;
+  const pages = [];
 
-  const { stdout } = await sample(machine, ['--page', '1']);
+  for (let pageNumber = 1; pageNumber <= pageCount; pageNumber += 1) {
+    const { stdout } = await sample(machine, ['--page', String(pageNumber)]);
 
-  return stdout.replace(/Page 1 of \d+\.[^\n]*\n$/u, '');
+    pages.push(stdout.replace(/Page \d+ of \d+\.\n$/u, ''));
+  }
+
+  return pages.join('');
 }
 
 async function upload(machine, site, extraArgs = []) {

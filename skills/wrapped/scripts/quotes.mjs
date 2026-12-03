@@ -113,59 +113,67 @@ const HEADING_BY_KIND = {
   typedOnce: 'Prompts typed once:',
 };
 
+const NAME_BY_KIND = {
+  repeated: 'repeated prompts',
+  typedOnce: 'prompts typed once',
+};
+
 function describeCandidate(candidate, number) {
   return candidate.kind === 'repeated'
     ? `${number}. (typed ${candidate.uses} times) ${candidate.text}`
     : `${number}. ${candidate.text}`;
 }
 
-// Splits the numbered candidates into pages of whole prompts. The numbers run across the pages, so a
-// pick names a candidate of any page. Each page starts with the heading of its first candidate.
+// Splits the numbered candidates into pages of whole prompts. A page holds one kind only, because a
+// subagent of one kind reads it. The numbers run across the pages, so a pick names a candidate of
+// any page. Each page starts with the heading of its kind.
 export function splitSampleIntoPages(candidates) {
   const pages = [];
-  let lines = [];
-  let pageCharacters = 0;
+  let page;
 
   for (const [index, candidate] of candidates.entries()) {
-    const line = describeCandidate(candidate, index + 1);
+    const number = index + 1;
+    const line = describeCandidate(candidate, number);
 
-    if (lines.length > 0 && pageCharacters + line.length > MAX_PAGE_CHARACTERS) {
-      pages.push(lines);
-      lines = [];
-      pageCharacters = 0;
+    if (
+      page === undefined ||
+      candidate.kind !== page.kind ||
+      page.characters + line.length > MAX_PAGE_CHARACTERS
+    ) {
+      page = {
+        characters: 0,
+        first: number,
+        kind: candidate.kind,
+        lines: [HEADING_BY_KIND[candidate.kind]],
+      };
+      pages.push(page);
     }
 
-    if (lines.length === 0 || candidate.kind !== candidates[index - 1].kind) {
-      lines.push(HEADING_BY_KIND[candidate.kind]);
-    }
-
-    lines.push(line);
-    pageCharacters += line.length + 1;
+    page.lines.push(line);
+    page.characters += line.length + 1;
+    page.last = number;
   }
 
-  if (lines.length > 0) {
-    pages.push(lines);
-  }
-
-  return pages.map((page) => `${page.join('\n')}\n`);
+  return pages.map(({ first, kind, last, lines }) => ({
+    first,
+    kind,
+    last,
+    text: `${lines.join('\n')}\n`,
+  }));
 }
 
-export function describePageCount(pageCount) {
-  if (pageCount === 0) {
+// The agent gives each page to a subagent, and keeps only the numbers of the pages that it gave.
+export function describePagePlan(pages) {
+  if (pages.length === 0) {
     return 'No candidate quotes.\n';
   }
 
-  const pages = pageCount === 1 ? '1 page' : `${pageCount} pages`;
+  const lines = pages.map(
+    ({ first, kind, last }, index) =>
+      `Page ${index + 1}: ${NAME_BY_KIND[kind]} ${first} to ${last}.`,
+  );
 
-  return `The candidate quotes fill ${pages}. Run the script with --sample --page 1 for the first page.\n`;
-}
-
-export function describePagePosition(pageNumber, pageCount) {
-  const position = `Page ${pageNumber} of ${pageCount}.`;
-
-  return pageNumber < pageCount
-    ? `${position} Run the script with --sample --page ${pageNumber + 1} for the next page.\n`
-    : `${position}\n`;
+  return `Candidate quote pages:\n${lines.join('\n')}\n`;
 }
 
 // The agent names the quotes and the words of the sample by their numbers, such as `--pick 1,4`.

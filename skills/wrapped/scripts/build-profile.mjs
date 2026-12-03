@@ -23,8 +23,7 @@ import {
 } from './history.mjs';
 import { hasAbsolutelyRight, hasApology } from './phrases.mjs';
 import {
-  describePageCount,
-  describePagePosition,
+  describePagePlan,
   PickError,
   pickQuotes,
   QuotePool,
@@ -1995,9 +1994,9 @@ function readOrigin() {
   return url.origin;
 }
 
-// Saves the sample, and prints the words and the page count. Each page of quotes is a run of its own,
-// so each output stays inline. The pick reads the saved sample to map each number to the text that
-// the agent saw.
+// Saves the sample, and prints the words and the numbers of each page. Each page of quotes is a run of
+// its own, so each output stays inline. The pick reads the saved sample to map each number to the text
+// that a subagent saw.
 async function writeSample(historyDirs) {
   const { person } = await readAgents(historyDirs);
   const candidates = person.toQuoteSample();
@@ -2009,7 +2008,7 @@ async function writeSample(historyDirs) {
   });
 
   process.stdout.write(describeWordSample(words));
-  process.stdout.write(describePageCount(splitSampleIntoPages(candidates).length));
+  process.stdout.write(describePagePlan(splitSampleIntoPages(candidates)));
 }
 
 async function readSample(samplePath) {
@@ -2043,8 +2042,8 @@ async function printSamplePage(pageFlag) {
     throw new PickError(`The sample has no page ${pageNumber}.`);
   }
 
-  process.stdout.write(pages[pageNumber - 1]);
-  process.stdout.write(describePagePosition(pageNumber, pages.length));
+  process.stdout.write(pages[pageNumber - 1].text);
+  process.stdout.write(`Page ${pageNumber} of ${pages.length}.\n`);
 }
 
 // Prints the story link only. The upload token stays in the file, out of the agent transcript.

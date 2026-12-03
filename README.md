@@ -40,7 +40,7 @@ Then ask your agent for your Wrapped, in the terminal or in the desktop app. You
 
 1. **Consent.** The agent shows what the skill reads and uploads, and waits for your answer.
 2. **Chat exports.** The agent asks for the zip file of a claude.ai or ChatGPT data export. This step is optional. An export can take a long time to come, so you can go on without it and run the skill again later.
-3. **Quotes.** The script lists your repeated prompts and every prompt you typed once as candidate quotes, in pages, and masks them. The agent reads every page. It groups the prompts that mean the same, such as `ok` and `okay`, and picks at most 5 repeated prompts and at most 5 prompts where you sound frustrated. It skips each one with code, a name or anything private. Only the picked quotes upload.
+3. **Quotes.** The script lists your repeated prompts and every prompt you typed once as candidate quotes, in pages, and masks them. Subagents of your agent read every page and return only numbers, so the agent that uploads never reads a prompt. They group the prompts that mean the same, such as `ok` and `okay`, and pick at most 5 repeated prompts and at most 5 prompts where you sound frustrated. They skip each one with code, a name or anything private. Only the picked quotes upload.
 4. **Upload.** The script counts your history and uploads the profile. Just before this run, the agent unzips each chat export into a temporary folder. It deletes that folder after the last run, or at any stop before it.
 5. **Story.** The agent shows the link to your story. Run the skill again later to update the story at the same link.
 
@@ -105,7 +105,7 @@ node skills/wrapped/scripts/build-profile.mjs
 | --- | --- |
 | *(none)* | Prints the profile as JSON. Uploads nothing. |
 | `--output <path>` | Writes the profile to a file. |
-| `--sample` | Saves the numbered candidate quotes for the pick. Prints the most used words and the number of pages of candidate quotes. |
+| `--sample` | Saves the numbered candidate quotes for the pick. Prints the most used words and the numbers on each page of candidate quotes. |
 | `--sample --page 1` | Prints a page of the saved candidate quotes. It reads no history. |
 | `--upload` | Builds the profile and uploads it. |
 | `--group 1,4,9` | With `--upload`: candidate quotes that mean the same. The script adds up their uses. Give one flag for each group. |

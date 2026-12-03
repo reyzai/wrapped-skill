@@ -57,7 +57,7 @@ async function runSample(machine, extraArgs = [], timeout = SAMPLE_TIMEOUT_MS) {
   return stdout;
 }
 
-// Gives the candidates of page 1 without its page line.
+// Gives the candidates of every page without the page lines.
 async function sample(machine, timeout = SAMPLE_TIMEOUT_MS) {
   const summary = await runSample(machine, [], timeout);
 
@@ -65,9 +65,16 @@ async function sample(machine, timeout = SAMPLE_TIMEOUT_MS) {
     return 'No candidate quotes.\n';
   }
 
-  const page = await runSample(machine, ['--page', '1'], timeout);
+  const pageCount = summary.match(/^Page \d+: /gmu).length;
+  const pages = [];
 
-  return page.replace(/Page 1 of \d+\.[^\n]*\n$/u, '');
+  for (let pageNumber = 1; pageNumber <= pageCount; pageNumber += 1) {
+    const page = await runSample(machine, ['--page', String(pageNumber)], timeout);
+
+    pages.push(page.replace(/Page \d+ of \d+\.\n$/u, ''));
+  }
+
+  return pages.join('');
 }
 
 async function sampleTwiceTyped(context, prompt) {
@@ -387,7 +394,13 @@ function listNumberedLines(page) {
   return page.split('\n').filter((line) => /^\d+\. /u.test(line));
 }
 
-test('names the page count, and prints each page of whole prompts with numbers across the pages', async (context) => {
+function describeNumbers(page) {
+  const numbers = listNumberedLines(page).map((line) => line.slice(0, line.indexOf('.')));
+
+  return `${numbers[0]} to ${numbers.at(-1)}`;
+}
+
+test('names the numbers of each page, and prints each page of whole prompts with numbers across the pages', async (context) => {
   const machine = await createMachine(context);
   const prompts = await writeLongPrompts(machine, 450);
 
@@ -400,18 +413,15 @@ test('names the page count, and prints each page of whole prompts with numbers a
 
   const lines = pages.flatMap((page) => listNumberedLines(page));
   const expected = prompts.toReversed().map((prompt, index) => `${index + 1}. ${prompt}`);
+  const plan = pages.map(
+    (page, index) => `Page ${index + 1}: prompts typed once ${describeNumbers(page)}.`,
+  );
 
   assert.match(summary, /^Most used words:\n/u);
-  assert.match(
-    summary,
-    /\nThe candidate quotes fill 4 pages\. Run the script with --sample --page 1 for the first page\.\n$/u,
-  );
+  assert.ok(summary.endsWith(`\nCandidate quote pages:\n${plan.join('\n')}\n`), summary);
   assert.deepEqual(lines, expected);
   assert.match(pages[1], /^Prompts typed once:\n/u);
-  assert.match(
-    pages[0],
-    /\nPage 1 of 4\. Run the script with --sample --page 2 for the next page\.\n$/u,
-  );
+  assert.match(pages[0], /\nPage 1 of 4\.\n$/u);
   assert.match(pages[3], /\nPage 4 of 4\.\n$/u);
 
   for (const page of pages) {
@@ -419,6 +429,33 @@ test('names the page count, and prints each page of whole prompts with numbers a
 
     assert.ok(characters <= 25_000, `${characters} characters`);
   }
+});
+
+test('puts the repeated prompts and the prompts typed once on pages of their own', async (context) => {
+  const machine = await createMachine(context);
+
+  await writePromptHistory(machine, [
+    { display: 'run the tests' },
+    { display: 'run the tests' },
+    { display: 'why is it red again' },
+  ]);
+
+  const summary = await runSample(machine);
+
+  assert.ok(
+    summary.endsWith(
+      '\nCandidate quote pages:\nPage 1: repeated prompts 1 to 1.\nPage 2: prompts typed once 2 to 2.\n',
+    ),
+    summary,
+  );
+  assert.equal(
+    await runSample(machine, ['--page', '1']),
+    'Repeated prompts:\n1. (typed 2 times) run the tests\nPage 1 of 2.\n',
+  );
+  assert.equal(
+    await runSample(machine, ['--page', '2']),
+    'Prompts typed once:\n2. why is it red again\nPage 2 of 2.\n',
+  );
 });
 
 test('prints a page from the saved sample and reads no history', async (context) => {

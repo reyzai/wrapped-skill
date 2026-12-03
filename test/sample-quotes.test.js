@@ -417,7 +417,7 @@ test('names the numbers of each page, and prints each page of whole prompts with
     (page, index) => `Page ${index + 1}: prompts typed once ${describeNumbers(page)}.`,
   );
 
-  assert.match(summary, /^Most used words:\n/u);
+  assert.match(summary, /^Owner name: [^\n]+\nMost used words:\n/u);
   assert.ok(summary.endsWith(`\nCandidate quote pages:\n${plan.join('\n')}\n`), summary);
   assert.deepEqual(lines, expected);
   assert.match(pages[1], /^Prompts typed once:\n/u);

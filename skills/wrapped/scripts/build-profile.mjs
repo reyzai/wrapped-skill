@@ -1727,19 +1727,36 @@ class UploadError extends Error {}
 
 // Git exits with an error when the name is not set, and the spawn fails when git is missing.
 // Both give no owner name.
+// A format character, such as a bidi override, could change how the story shows the name.
+function cleanOwnerName(text) {
+  const printable = [...text.trim()].filter(
+    (character) => !isControlCharacter(character) && !/\p{Cf}/u.test(character),
+  );
+  const capped = printable.slice(0, MAX_OWNER_NAME_LENGTH).join('').trim();
+
+  return capped === '' ? undefined : capped;
+}
+
+// `--global` alone skips an `[include]` file, where a dotfile setup often keeps the user name.
 async function readOwnerName() {
   try {
-    const { stdout } = await promisify(execFile)('git', ['config', '--global', 'user.name']);
-    // A format character, such as a bidi override, could change how the story shows the name.
-    const printable = [...stdout.trim()].filter(
-      (character) => !isControlCharacter(character) && !/\p{Cf}/u.test(character),
-    );
-    const capped = printable.slice(0, MAX_OWNER_NAME_LENGTH).join('').trim();
+    const { stdout } = await promisify(execFile)('git', [
+      'config',
+      '--global',
+      '--includes',
+      'user.name',
+    ]);
 
-    return capped === '' ? undefined : capped;
+    return cleanOwnerName(stdout);
   } catch {
     return undefined;
   }
+}
+
+function describeOwnerName(ownerName) {
+  return ownerName === undefined
+    ? 'Owner name: none. Set one with `git config --global user.name`.\n'
+    : `Owner name: ${ownerName}\n`;
 }
 
 function getRoamingAppDataDir() {
@@ -2007,6 +2024,7 @@ async function writeSample(historyDirs) {
     words: words.map(({ word }) => word),
   });
 
+  process.stdout.write(describeOwnerName(await readOwnerName()));
   process.stdout.write(describeWordSample(words));
   process.stdout.write(describePagePlan(splitSampleIntoPages(candidates)));
 }
@@ -2047,7 +2065,7 @@ async function printSamplePage(pageFlag) {
 }
 
 // Prints the story link only. The upload token stays in the file, out of the agent transcript.
-async function uploadProfile(historyDirs, { groups, pick, ...wordMarkFlags }) {
+async function uploadProfile(historyDirs, { groups, ownerNameFlag, pick, ...wordMarkFlags }) {
   const origin = readOrigin();
   const uploadsPath = join(getConfigDir(), 'uploads.json');
 
@@ -2083,7 +2101,8 @@ async function uploadProfile(historyDirs, { groups, pick, ...wordMarkFlags }) {
   }
 
   const uploads = await readUploads(uploadsPath);
-  const ownerName = await readOwnerName();
+  const ownerName =
+    ownerNameFlag === undefined ? await readOwnerName() : cleanOwnerName(ownerNameFlag);
 
   const payload = { ...profile, quotes, ownerName };
 
@@ -2098,11 +2117,7 @@ async function uploadProfile(historyDirs, { groups, pick, ...wordMarkFlags }) {
   await rm(samplePath, { force: true });
 
   process.stdout.write(`Story link: ${origin}/s/${sent.slug}\n`);
-  process.stdout.write(
-    ownerName === undefined
-      ? 'Owner name: none. Set one with `git config --global user.name`.\n'
-      : `Owner name: ${ownerName}\n`,
-  );
+  process.stdout.write(describeOwnerName(ownerName));
 }
 
 async function runRequestedMode() {
@@ -2110,6 +2125,7 @@ async function runRequestedMode() {
     options: {
       ...Object.fromEntries(CHAT_APPS.map((chatApp) => [chatApp.flag, { type: 'string' }])),
       output: { type: 'string' },
+      'owner-name': { type: 'string' },
       page: { type: 'string' },
       group: { default: [], multiple: true, type: 'string' },
       pick: { type: 'string' },
@@ -2135,6 +2151,7 @@ async function runRequestedMode() {
   } else if (options.upload) {
     await uploadProfile(historyDirs, {
       groups: options.group,
+      ownerNameFlag: options['owner-name'],
       pick: options.pick,
       ...Object.fromEntries(WORD_MARKS.map((mark) => [mark, options[mark]])),
     });

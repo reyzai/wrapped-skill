@@ -59,7 +59,7 @@ Then ask your agent for your Wrapped, in the terminal or in the desktop app. You
 | Cowork in Claude Desktop | `~/Library/Application Support/Claude/local-agent-mode-sessions/` on macOS, `%APPDATA%\Claude\local-agent-mode-sessions\` on Windows |
 | Codex, in the CLI, the IDE extension and the Codex app | `~/.codex/history.jsonl`, `~/.codex/sessions/` and `~/.codex/archived_sessions/` |
 | A claude.ai or ChatGPT data export, only when you give one | `conversations.json`, or its numbered parts such as `conversations-000.json` |
-| git | Your global user name, `git config --global user.name` |
+| git | Your global user name, `git config --global --includes user.name` |
 
 The script reads no other file of these folders or of the export. To get a data export, ask for it in the app. It comes by email. claude.ai can send a list of download links: download only the `conversations` files, while you are signed in.
 
@@ -68,7 +68,7 @@ The script reads no other file of these folders or of the export. To get a data 
 
 ## What it uploads
 
-- Your global git user name. The story shows it.
+- Your global git user name, or a name that you type when git has none. The story shows it.
 - Counts for each agent, such as sessions, prompts, active days, prompts by hour and weekday, tokens and active hours.
 - For each agent, the first and the last day of its history.
 - Prompt counts for each chat export, with its first and last day, and an estimate of its reply tokens.

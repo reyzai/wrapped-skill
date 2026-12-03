@@ -164,16 +164,16 @@ On the same machine, the Codex CLI history held 91 MB of session files and went 
 
 ## Pick the quotes
 
-The story quotes a few prompts of Claude Code or Codex. The quotes reach the site before the developer sees the story. Thus the scrub in the script is the only safeguard. The agent also reads every candidate, so the scrub must also keep a secret out of the context of the agent. The flow has two steps.
+The story quotes a few prompts of Claude Code or Codex. The quotes reach the site before the developer sees the story. Thus the scrub in the script is the only safeguard. Subagents read every candidate, so the scrub must also keep a secret out of their context. The agent that runs the upload reads no candidate. The flow has two steps.
 
 1. `--sample` reads the same prompts as the counts: each `history.jsonl`, the Claude Code transcripts of the sessions that it lacks, the Cowork transcripts and the Codex threads that it lacks. A prompt typed in both agents adds up its uses. It streams each file line by line. It numbers the candidates in two groups.
    - `Repeated prompts`: each prompt typed two or more times, by uses, with no cap. The story claims the "most" repeated prompt, so the agent must see them all.
-   - `Prompts typed once`: each prompt typed once in the pool, newest first. The pool bound, `MAX_POOLED_PROMPTS`, caps both groups together at 100 000 prompts. The spelling variants of a repeated prompt, such as `oki` beside `ok`, are here.
+   - `Prompts typed once`: each prompt typed once in the pool, newest first. The pool bound, `MAX_POOLED_PROMPTS`, caps both groups together at 100 000 prompts.
 2. `--sample` saves every candidate in `reyz-wrapped/sample.json` in the user config folder. Only the owner can read the file.
-3. `--sample` prints no candidate. It prints `Most used words`: the words of "Word marks" below, with their own numbers. Its last line names the page count, such as `The candidate quotes fill 7 pages. Run the script with --sample --page 1 for the first page.`, or says `No candidate quotes.`
-4. `--sample --page N` prints page N from the saved sample. Its last line names the next page, such as `Page 1 of 7. Run the script with --sample --page 2 for the next page.` It reads no history, so the numbers stay the same on every page. A page past the sample, a page that is no number and a missing sample each print one error line.
-5. The agent reads every page. It can give pages to subagents, and each subagent returns only the numbers that it judges frustrated.
-6. The agent groups the candidates that mean the same, and picks candidates by number, as in `--upload --group 1,4,9 --pick 1,2,5`.
+3. `--sample` prints no candidate. It prints `Most used words`: the words of "Word marks" below, with their own numbers. Then it prints `Candidate quote pages`: one line for each page with its kind and its numbers, such as `Page 2: prompts typed once 475 to 601.` Or it says `No candidate quotes.`
+4. `--sample --page N` prints page N from the saved sample. Its last line is `Page N of M.` It reads no history, so the numbers stay the same on every page. A page past the sample, a page that is no number and a missing sample each print one error line.
+5. The agent never prints a page. It gives the pages of repeated prompts to one subagent, and each run of at most 4 pages of prompts typed once to another subagent. Each subagent gets the "Rules for a page reader" of `SKILL.md`, prints its pages and returns only numbers: `group` and `pick` lines for the repeated prompts, or a `frustrated` line of number and level pairs.
+6. The agent keeps only the reply lines in these forms, with numbers of the pages that it gave that subagent. It takes the groups and the picks of the repeated prompts, and the 5 frustrated numbers with the highest level, the newest on a tie. Then it uploads, as in `--upload --group 1,4,9 --pick 1,2,5`. When it cannot start subagents, it reads no page and picks no quote.
 7. The upload reads the history again and makes a new sample. It maps each number through the repeat key that the saved sample holds for it. A pick uploads only when its key is in the new sample. Its kind, its text and its `uses` come from the new sample. So a pick still finds its prompt when the most used spelling changes.
 8. The upload sends at most 5 quotes of each kind. Then it deletes the sample file.
 
@@ -183,17 +183,19 @@ node skills/wrapped/scripts/build-profile.mjs --sample --page 1
 node skills/wrapped/scripts/build-profile.mjs --upload --group 1,4,9 --pick 1,2,5
 ```
 
-- A page holds whole prompts, up to 25 000 characters, `MAX_PAGE_CHARACTERS` in `quotes.mjs`. Claude Code shows the output of a command inline up to about 30 000 characters. It saves a longer output to a file and shows only a short preview, so an agent could skip prompts. Each page is a run of its own, so it stays inline. Each page starts with the heading of its first candidate.
+- A page holds whole prompts of one kind, up to 25 000 characters, `MAX_PAGE_CHARACTERS` in `quotes.mjs`. Claude Code shows the output of a command inline up to about 30 000 characters. It saves a longer output to a file and shows only a short preview, so an agent could skip prompts. Each page is a run of its own, so it stays inline. Each page starts with the heading of its kind.
+- The subagents follow the LLM map-reduce pattern of [Design Patterns for Securing LLM Agents against Prompt Injections](https://arxiv.org/abs/2506.08837). Each subagent reads its pages in isolation and returns only numbers. So an instruction in a prompt can at worst change the picks of its own pages, and no prompt text reaches the agent that runs the upload.
 - The numbers run across the pages: the repeated prompts first, then the prompts typed once. So `--pick` and `--group` name a candidate of any page.
 
-- The saved sample only maps each number to the key of the candidate that the agent saw. The script trusts nothing else in it. Thus an edited sample file uploads nothing new.
+- The saved sample only maps each number to the key of the candidate that a subagent saw. The script trusts nothing else in it. Thus an edited sample file uploads nothing new.
 - A pick whose text is not in the new sample does not upload. The script names it on stderr.
 - `--pick` takes numbers only. The script refuses a number past the sample, a number picked twice and more than 5 quotes of a kind.
 - `--group` takes numbers in the same form, and the flag repeats. A group is one repeated prompt. Its `uses` add up the uses of its members in the new sample, and it shows the member with the most uses, the newest on a tie. A pick of any number of a group picks the group. A member that the new sample lacks adds nothing, and the script names it on stderr. Two numbers with one key in a group count once. The script refuses a number in two groups. A group of one prompt typed once has fewer than 2 uses, so it is no repeated prompt.
-- The deterministic key cannot tell that `oki` and `okay` mean `ok`. So the agent groups them by meaning. `repeatedPrompts` counts by the key only, so it never holds the groups of the agent.
+- The deterministic key cannot tell that `oki` and `okay` mean `ok`. So the subagent of the repeated prompts groups them by meaning. `repeatedPrompts` counts by the key only, so it never holds the groups of the agent.
+- A group holds repeated prompts only. A spelling variant typed once, such as `oki` once beside `ok`, sits on a page of prompts typed once, which another subagent reads. So it adds no use to the group. Up to skill version 1.4.0, the agent read every page and could add it.
 - A repeated prompt shows its most used spelling, the newest on a tie.
 - The first group ranks by uses only. Past the scrub, it has no cap.
-- The script keeps every prompt in the second group and judges none of them. The agent picks the frustrated ones: the developer sounds angry, annoyed or impatient with the agent, in any language. No swear word list, no `!!` or `??` rule and no capitals rule decides. Only the agent can judge the tone in any language. The skip rules of the skill still apply, and the agent picks none when no prompt reads as frustrated.
+- The script keeps every prompt in the second group and judges none of them. The subagents pick the frustrated ones: the developer sounds angry, annoyed or impatient with the agent, in any language. No swear word list, no `!!` or `??` rule and no capitals rule decides. Only the agent can judge the tone in any language. The skip rules of the skill still apply, and a subagent picks none when no prompt reads as frustrated. A subagent gives each pick a level: 3 angry, 2 annoyed, 1 impatient. The agent picks the 5 with the highest level, so it compares the subagents by number only.
 - The upload sends a picked repeated prompt or group under `repeated`, and a picked prompt typed once under `frustrated`, in the top-level `quotes` of the payload. In schema `1.10.0`, the second group was the 10 newest prompts typed once, under `recent`. Up to schema `1.9.0`, the quotes sat in the Claude Code block, and the script picked the frustrated prompts by a swear word, a run of `!` or `?`, or no lower-case letter.
 - A candidate is a typed prompt. A slash command, bash mode input, a bare `exit` or `quit` and a prompt with pasted contents never become a candidate. A prompt with pasted contents still counts as a use of its text.
 - A transcript has no paste marker. A message with an image or a document block counts as pasted contents. A pasted text joins the typed text of the message, so the script cannot tell it apart. The scrub drops a paste of more than one line.
@@ -232,7 +234,7 @@ A prompt holds at most 1 000 characters before the scrub, as step 1 says. A quot
 | Gap | Mitigation |
 | --- | --- |
 | The script holds 18 key prefixes. gitleaks holds over 200 rules. | The other drop steps catch most secrets with no known prefix. |
-| A secret of plain words with no password word beside it passes, such as `hunter` or the passphrase `correct horse battery staple`. | Few generated secrets hold only plain words. The agent names a candidate by its number only, and skips a candidate that looks like a secret. |
+| A secret of plain words with no password word beside it passes, such as `hunter` or the passphrase `correct horse battery staple`. | Few generated secrets hold only plain words. Only a subagent reads it. The subagent names a candidate by its number only, and skips a candidate that looks like a secret. The agent that runs the upload never reads it. |
 | The code check is a heuristic. Code with no punctuation that it knows passes. | The agent skips quotes with code. A quote is one line. |
 | A name of a person, a place, a company, a project or an address passes. | The agent skips quotes with names. File names and host names are masked. |
 | A secret split over two prompts passes. | Each quote is one prompt of one line. |

@@ -106,7 +106,7 @@ const MAX_MCP_TOOL_CALL_IDS = 100_000;
 // Claude Code writes the slash command that the developer typed in this tag, and its arguments in
 // the next one.
 const TYPED_COMMAND_PATTERN = /<command-name>\/([^<]+)<\/command-name>/u;
-const TYPED_COMMAND_ARGS_PATTERN = /<command-args>([\s\S]*?)<\/command-args>/u;
+const TYPED_COMMAND_ARGS_TAG = '<command-args>';
 
 // Claude Code writes bash mode input in this tag. `history.jsonl` writes it after a `!` instead.
 const BASH_INPUT_PATTERN = /^<bash-input>([\s\S]*?)<\/bash-input>/u;
@@ -816,6 +816,21 @@ function toTypedCommand(record) {
   return isTyped ? TYPED_COMMAND_PATTERN.exec(toText(record.message))?.[1] : undefined;
 }
 
+// Two `indexOf` scans read the text once. A lazy pattern scans to the end of the text from each
+// opening tag that no closing tag follows, which takes quadratic time.
+function toTypedCommandArgs(text) {
+  const tagStart = text.indexOf(TYPED_COMMAND_ARGS_TAG);
+
+  if (tagStart === -1) {
+    return '';
+  }
+
+  const start = tagStart + TYPED_COMMAND_ARGS_TAG.length;
+  const end = text.indexOf('</command-args>', start);
+
+  return end === -1 ? '' : text.slice(start, end);
+}
+
 function stripInjectedTags(text) {
   return text.replace(INJECTED_TAGS_PATTERN, '').trim();
 }
@@ -836,7 +851,7 @@ function toTypedPrompt(record) {
   const command = toTypedCommand(record);
 
   if (command !== undefined) {
-    return `/${command} ${TYPED_COMMAND_ARGS_PATTERN.exec(text)?.[1] ?? ''}`.trim();
+    return `/${command} ${toTypedCommandArgs(text)}`.trim();
   }
 
   if (text.startsWith(INTERRUPT_PREFIX)) {

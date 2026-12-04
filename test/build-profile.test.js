@@ -205,6 +205,26 @@ test('counts the typed prompts of a Claude Code session that history.jsonl does 
   });
 });
 
+test('reads a typed command with many argument tags that never close in time', async (context) => {
+  const claudeConfigDir = await createTempDir(context);
+  const openTags = '<command-args>'.repeat(60_000);
+
+  await writeTranscript(claudeConfigDir, 'desktop-session', [
+    toTypedRecord('2026-10-01T09:00:00Z', `<command-name>/review</command-name>${openTags}`),
+    toTypedRecord(
+      '2026-10-01T09:01:00Z',
+      '<command-name>/review</command-name>\n<command-args>src/cart.ts</command-args>',
+    ),
+  ]);
+
+  const started = performance.now();
+  const profile = await buildProfile(claudeConfigDir);
+  const elapsedMs = performance.now() - started;
+
+  assert.equal(profile.claudeCode.prompts, 1);
+  assert.ok(elapsedMs < 5000, `${elapsedMs} ms`);
+});
+
 test('counts the prompts of a Claude Code session that history.jsonl holds once', async (context) => {
   const claudeConfigDir = await createTempDir(context);
 
@@ -356,6 +376,25 @@ test('counts two prompts of different punctuation only as two prompts', async (c
   const profile = await buildProfile(claudeConfigDir);
 
   assert.equal(profile.repeatedPrompts, 0);
+});
+
+test('counts a prompt with a long run of punctuation in time', async (context) => {
+  const claudeConfigDir = await createTempDir(context);
+  const longRun = `wait${'!'.repeat(80_000)}what`;
+
+  await writePromptHistory(claudeConfigDir, [longRun, `"fix!!" (the) 'cart'?!`]);
+
+  const started = performance.now();
+  const profile = await buildProfile(claudeConfigDir);
+  const elapsedMs = performance.now() - started;
+
+  assert.equal(profile.claudeCode.prompts, 2);
+  assert.deepEqual(profile.topWords, [
+    { uses: 1, word: 'cart' },
+    { uses: 1, word: 'fix' },
+    { uses: 1, word: 'the' },
+  ]);
+  assert.ok(elapsedMs < 5000, `${elapsedMs} ms`);
 });
 
 test('ranks the words the developer typed most often, with a tie in word order', async () => {

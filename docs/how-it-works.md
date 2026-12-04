@@ -175,7 +175,7 @@ The story quotes a few prompts of Claude Code or Codex. The quotes reach the sit
 5. The agent never prints a page. It gives the pages of repeated prompts to one subagent, and each run of at most 4 pages of prompts typed once to another subagent. Each subagent gets the "Rules for a page reader" of `SKILL.md`, prints its pages and returns only numbers: `group` and `pick` lines for the repeated prompts, or a `frustrated` line of number and level pairs.
 6. The agent keeps only the reply lines in these forms, with numbers of the pages that it gave that subagent. It takes the groups and the picks of the repeated prompts, and the 5 frustrated numbers with the highest level, the newest on a tie. Then it uploads, as in `--upload --group 1,4,9 --pick 1,2,5`. When it cannot start subagents, it reads no page and picks no quote.
 7. The upload reads the history again and makes a new sample. It maps each number through the repeat key that the saved sample holds for it. A pick uploads only when its key is in the new sample. Its kind, its text and its `uses` come from the new sample. So a pick still finds its prompt when the most used spelling changes.
-8. The upload sends at most 5 quotes of each kind. Then it deletes the sample file.
+8. The upload sends at most 5 quotes of each kind. Then it deletes the sample file. It deletes the sample file also when the site refuses the profile, because no later run uses that sample. When the upload gets no answer, the sample file stays: a sandbox can block the network, and the skill then runs the same command once more. The sample file also stays when the skill stops before the upload. The next `--sample` replaces it.
 
 ```sh
 node skills/wrapped/scripts/build-profile.mjs --sample

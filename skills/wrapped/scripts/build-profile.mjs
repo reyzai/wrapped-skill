@@ -1743,6 +1743,10 @@ async function buildProfile({ chatExportDirs, ...agentHistoryDirs }, markedWords
 
 class UploadError extends Error {}
 
+// The upload got no answer. A sandbox can block the network, and the skill then runs the same
+// command once more, so the sample stays.
+class NetworkError extends UploadError {}
+
 // Git exits with an error when the name is not set, and the spawn fails when git is missing.
 // Both give no owner name.
 // A format character, such as a bidi override, could change how the story shows the name.
@@ -1955,7 +1959,7 @@ async function sendRequest(url, init) {
       signal: AbortSignal.timeout(UPLOAD_TIMEOUT_MS),
     });
   } catch (error) {
-    throw new UploadError(
+    throw new NetworkError(
       `The upload to ${new URL(url).origin} failed: ${describeNetworkError(error)}`,
     );
   }
@@ -2129,6 +2133,12 @@ async function uploadProfile(historyDirs, { groups, ownerNameFlag, pick, ...word
     origin,
     saved: uploads[origin],
     uploadsPath,
+  }).catch(async (error) => {
+    if (!(error instanceof NetworkError)) {
+      await rm(samplePath, { force: true });
+    }
+
+    throw error;
   });
 
   await writePrivateJson(uploadsPath, { ...uploads, [origin]: sent });

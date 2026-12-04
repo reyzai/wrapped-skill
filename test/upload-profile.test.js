@@ -651,6 +651,26 @@ test('the upload names a site that is down', async (context) => {
   await expectOneErrorLine(upload(machine, site), /The site is down \(HTTP 503\)/u);
 });
 
+test('an upload that the site refuses forgets the sample', async (context) => {
+  const machine = await createMachineWithPrompts(context, ['say one', 'say one']);
+  const site = await startSite(context, [422]);
+
+  await sample(machine);
+
+  await expectOneErrorLine(upload(machine, site, ['--pick', '1']), /refused the profile shape/u);
+  await assert.rejects(stat(machine.samplePath), { code: 'ENOENT' });
+});
+
+test('an upload that gets no answer keeps the sample for a second run', async (context) => {
+  const machine = await createMachineWithPrompts(context, ['say one', 'say one']);
+  const site = await startRawSite(context, (_request, response) => response.destroy());
+
+  await sample(machine);
+
+  await expectOneErrorLine(upload(machine, site, ['--pick', '1']), /The upload to .+ failed/u);
+  assert.ok((await stat(machine.samplePath)).isFile());
+});
+
 test('the upload refuses a plain HTTP origin that is not this machine', async (context) => {
   const machine = await createMachine(context);
   const site = { origin: 'http://wrapped.example.com', requests: [] };

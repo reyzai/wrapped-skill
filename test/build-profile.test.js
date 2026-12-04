@@ -205,6 +205,26 @@ test('counts the typed prompts of a Claude Code session that history.jsonl does 
   });
 });
 
+test('reads a typed command with many argument tags that never close in time', async (context) => {
+  const claudeConfigDir = await createTempDir(context);
+  const openTags = '<command-args>'.repeat(60_000);
+
+  await writeTranscript(claudeConfigDir, 'desktop-session', [
+    toTypedRecord('2026-10-01T09:00:00Z', `<command-name>/review</command-name>${openTags}`),
+    toTypedRecord(
+      '2026-10-01T09:01:00Z',
+      '<command-name>/review</command-name>\n<command-args>src/cart.ts</command-args>',
+    ),
+  ]);
+
+  const started = performance.now();
+  const profile = await buildProfile(claudeConfigDir);
+  const elapsedMs = performance.now() - started;
+
+  assert.equal(profile.claudeCode.prompts, 1);
+  assert.ok(elapsedMs < 5000, `${elapsedMs} ms`);
+});
+
 test('counts the prompts of a Claude Code session that history.jsonl holds once', async (context) => {
   const claudeConfigDir = await createTempDir(context);
 
@@ -356,6 +376,25 @@ test('counts two prompts of different punctuation only as two prompts', async (c
   const profile = await buildProfile(claudeConfigDir);
 
   assert.equal(profile.repeatedPrompts, 0);
+});
+
+test('counts a prompt with a long run of punctuation in time', async (context) => {
+  const claudeConfigDir = await createTempDir(context);
+  const longRun = `wait${'!'.repeat(80_000)}what`;
+
+  await writePromptHistory(claudeConfigDir, [longRun, `"fix!!" (the) 'cart'?!`]);
+
+  const started = performance.now();
+  const profile = await buildProfile(claudeConfigDir);
+  const elapsedMs = performance.now() - started;
+
+  assert.equal(profile.claudeCode.prompts, 2);
+  assert.deepEqual(profile.topWords, [
+    { uses: 1, word: 'cart' },
+    { uses: 1, word: 'fix' },
+    { uses: 1, word: 'the' },
+  ]);
+  assert.ok(elapsedMs < 5000, `${elapsedMs} ms`);
 });
 
 test('ranks the words the developer typed most often, with a tie in word order', async () => {
@@ -1559,6 +1598,32 @@ test('ranks each skill run of every agent, typed or started by an agent, once', 
   });
 });
 
+test('ranks no skill whose name is a host, an address or a key', async (context) => {
+  const claudeConfigDir = await createTempDir(context);
+  const codexHome = await createTempDir(context);
+
+  await writeTranscript(claudeConfigDir, 'skills', [
+    toTypedRecord('2026-10-01T09:00:00Z', '<command-name>/db.internal.acme.com</command-name>'),
+    toTypedRecord('2026-10-01T09:00:01Z', 'Base directory for this skill: /s/db', {
+      isMeta: true,
+    }),
+    toToolCalls('msg-1', [
+      ['toolu_1', 'Skill', { skill: '10.0.0.5:8080' }],
+      ['toolu_2', 'Skill', { skill: 'acme:release' }],
+      ['toolu_3', 'Skill', { skill: 'db.internal:5432' }],
+    ]),
+  ]);
+
+  await writeRollout(codexHome, 'terminal', [
+    toSessionMeta('terminal', 'codex-tui'),
+    toCodexSkillMention('2026-10-03T09:00:00Z', ['ghp', '_', 'a1B2'.repeat(9)].join('')),
+  ]);
+
+  const profile = await buildProfile(claudeConfigDir, codexHome);
+
+  assert.deepEqual(profile.skills.top, [{ name: 'acme:release', uses: 1 }]);
+});
+
 function toCodexMcpItem(id, tool) {
   return toCodexItem('2026-10-01T09:00:00Z', {
     id,
@@ -1889,6 +1954,21 @@ test('counts a command only when it is built in or a transcript shows it', async
     { name: 'clear', uses: 1 },
     { name: 'tdd', uses: 1 },
   ]);
+});
+
+test('counts no typed command whose name is a host or an address', async (context) => {
+  const claudeConfigDir = await createTempDir(context);
+
+  await writeTypedCommands(claudeConfigDir, ['/tdd', '/db.internal.acme.com', '/10.0.0.5:8080']);
+  await writePromptHistory(claudeConfigDir, [
+    '/tdd add a cart test',
+    '/db.internal.acme.com restart',
+    '/10.0.0.5:8080 ping',
+  ]);
+
+  const profile = await buildProfile(claudeConfigDir);
+
+  assert.deepEqual(profile.commands.top, [{ name: 'tdd', uses: 1 }]);
 });
 
 test('skips a record with a time that shows no valid day, so the profile stays valid', async (context) => {

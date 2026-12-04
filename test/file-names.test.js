@@ -100,6 +100,9 @@ test('keeps a name that only holds a secret word inside another word', () => {
     'story-player.tsx',
     'desk-lamp.tsx',
     'internationalization.ts',
+    'hotkeys.ts',
+    'seeder.ts',
+    'recoverable.ts',
   ];
 
   for (const name of names) {
@@ -121,6 +124,61 @@ test('drops a file name with a key prefix, a key file name, an IP address or a h
     'acme-firebase-adminsdk-x1y2z.json',
     '10.0.0.5.conf',
     'db.prod.acme-internal.com.conf',
+  ];
+
+  for (const name of names) {
+    assert.equal(toFileName(name), undefined, name);
+  }
+});
+
+test('drops a file name that ends with a host label, or holds one before a label that is no source extension', () => {
+  const names = [
+    'db.internal',
+    'ip-10-0-0-5.ec2.internal',
+    'acme.com',
+    'api.acme.io.conf',
+    'staging.acme.dev.conf',
+    'acme.co.uk',
+  ];
+
+  for (const name of names) {
+    assert.equal(toFileName(name), undefined, name);
+  }
+});
+
+test('keeps a source file with a label that is also a top-level domain', () => {
+  const names = [
+    'main.rs',
+    'index.ts',
+    'deploy.sh',
+    'app.py',
+    'README.md',
+    'page.tsx',
+    'schema.json',
+    'app.config.js',
+    'vite.config.ts',
+    'next.config.mjs',
+    'tailwind.config.ts',
+    'webpack.dev.js',
+    'webpack.config.dev.js',
+    'docker-compose.dev.yml',
+    'tsconfig.app.json',
+    'Dockerfile.dev',
+    'notes.org',
+  ];
+
+  for (const name of names) {
+    assert.equal(toFileName(name), name);
+  }
+});
+
+test('drops a file name with kubeconfig in it, or with the word keys, recovery or seed', () => {
+  const names = [
+    'prod.kubeconfig',
+    'aws-keys.csv',
+    'recovery-codes.txt',
+    'wallet-seed.txt',
+    'seed.txt',
   ];
 
   for (const name of names) {

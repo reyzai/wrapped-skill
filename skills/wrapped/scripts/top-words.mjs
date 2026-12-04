@@ -22,10 +22,19 @@ export const MAX_WORD_LENGTH = 100;
 // The bound on the marker keeps the scan linear on a line with no closing bracket.
 const TOKEN_PATTERN = /\[(?:Pasted text|Image)\b[^\]]{0,40}\]|(\S+)/giu;
 
+const OPENING_PUNCTUATION_PATTERN = /^[\p{Ps}\p{Pi}"']+/u;
+
 // A slash, a backslash or an @ after a word marks a path or an email, which the quote scrub masks.
 // So they stay, and the token is no word. The lookahead takes them out of the closing punctuation,
 // because Node.js 18 cannot parse the `v` flag that a class difference needs.
-const WORD_EDGE_PUNCTUATION_PATTERN = /^[\p{Ps}\p{Pi}"']+|(?:(?![/\\@])[\p{Pe}\p{Pf}\p{Po}])+$/gu;
+const CLOSING_PUNCTUATION_CHARACTER = String.raw`(?![/\\@])[\p{Pe}\p{Pf}\p{Po}]`;
+
+// The lookbehind starts a match only at the first character of a run. Without it, a long run that
+// does not end the token takes quadratic time.
+const CLOSING_PUNCTUATION_PATTERN = new RegExp(
+  `(?<!${CLOSING_PUNCTUATION_CHARACTER})(?:${CLOSING_PUNCTUATION_CHARACTER})+$`,
+  'u',
+);
 
 // English writes the capital `I` too, so only these letters mark a Turkish token.
 const TURKISH_LETTER_PATTERN = /[çğöşüÇĞÖŞÜİ]/u;
@@ -36,7 +45,9 @@ function toWord(token) {
   const normalized = token.normalize('NFKC');
   const smallI = TURKISH_LETTER_PATTERN.test(normalized) ? 'ı' : 'i';
 
-  return foldCase(normalized, smallI).replaceAll(WORD_EDGE_PUNCTUATION_PATTERN, '');
+  return foldCase(normalized, smallI)
+    .replace(OPENING_PUNCTUATION_PATTERN, '')
+    .replace(CLOSING_PUNCTUATION_PATTERN, '');
 }
 
 // Each token of the prompt gives one lower-case word. A paste marker gives no token.

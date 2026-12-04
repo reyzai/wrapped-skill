@@ -35,12 +35,17 @@ const TOKEN_VALUE_PATTERN = new RegExp(
 );
 
 // More names of secret files, and names that hold an IP address or a host. The schema does not
-// refuse these, so the check runs in the script only.
+// refuse these, so the check runs in the script only. An Org mode file ends with `.org`, so that
+// label marks a host only before a dot. A label such as `io` or `dev` is a top-level domain and
+// also a part of a file name, as in `socket.io.js`. So it marks a host only when the last label of
+// the name is no source or config extension.
 const KEY_STORE_OR_HOST_NAME_PATTERN = new RegExp(
   [
-    String.raw`\.der(?:\.|$)|^(?:accesskeys|rootkey)|adminsdk|^wallet\.dat$|\.keychain`,
+    String.raw`\.der(?:\.|$)|^(?:accesskeys|rootkey)|adminsdk|^wallet\.dat$|\.keychain|kubeconfig`,
+    String.raw`(?:^|[._-])(?:keys|recovery|seed)(?:[._-]|$)`,
     String.raw`(?<![\d.])\d{1,3}(?:\.\d{1,3}){3}(?![\d])`,
-    String.raw`\.(?:com|net|org|internal|corp|lan)\.`,
+    String.raw`\.(?:com|net|internal|corp|lan)(?![a-z0-9-])|\.org\.`,
+    String.raw`\.(?:ai|app|co|dev|io)\.(?!(?:[^.]+\.)*(?:c|cc|cjs|cpp|cs|css|cts|go|h|hpp|html|java|js|json|jsx|kt|md|mdx|mjs|mts|php|py|rb|rs|scss|sh|sql|svelte|swift|toml|ts|tsx|vue|xml|yaml|yml)$)`,
   ].join('|'),
   'u',
 );

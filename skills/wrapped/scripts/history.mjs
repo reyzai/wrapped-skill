@@ -172,7 +172,9 @@ function toAscii(text) {
   );
 }
 
-const PROMPT_EDGE_PUNCTUATION_PATTERN = /^\p{P}+|\p{P}+$/gu;
+// The lookbehind starts a match only at the first character of a run. Without it, a long run that
+// does not end the prompt takes quadratic time.
+const PROMPT_EDGE_PUNCTUATION_PATTERN = /^\p{P}+|(?<!\p{P})\p{P}+$/gu;
 
 // A run of two letters stays, so `good` and `commit` keep their spelling.
 const LETTER_RUN_PATTERN = /(\p{L})\1{2,}/gu;

@@ -106,7 +106,7 @@ const MAX_MCP_TOOL_CALL_IDS = 100_000;
 // Claude Code writes the slash command that the developer typed in this tag, and its arguments in
 // the next one.
 const TYPED_COMMAND_PATTERN = /<command-name>\/([^<]+)<\/command-name>/u;
-const TYPED_COMMAND_ARGS_PATTERN = /<command-args>([\s\S]*?)<\/command-args>/u;
+const TYPED_COMMAND_ARGS_TAG = '<command-args>';
 
 // Claude Code writes bash mode input in this tag. `history.jsonl` writes it after a `!` instead.
 const BASH_INPUT_PATTERN = /^<bash-input>([\s\S]*?)<\/bash-input>/u;
@@ -202,7 +202,7 @@ const ZERO_TOKENS = Object.freeze({
 });
 
 // The pattern of a counter is the schema pattern of its names. A name that does not match never
-// counts.
+// counts. Neither does a name that looks like a key, an IP address or a host.
 class NameCounter {
   #namePattern;
   #usesByName = new BoundedCounter(MAX_DISTINCT_NAMES);
@@ -213,7 +213,10 @@ class NameCounter {
   }
 
   count(name) {
-    if (typeof name === 'string' && this.#namePattern.test(name)) {
+    const canCount =
+      typeof name === 'string' && this.#namePattern.test(name) && !isSecretName(name);
+
+    if (canCount) {
       this.#add(name, 1);
     }
   }
@@ -813,6 +816,21 @@ function toTypedCommand(record) {
   return isTyped ? TYPED_COMMAND_PATTERN.exec(toText(record.message))?.[1] : undefined;
 }
 
+// Two `indexOf` scans read the text once. A lazy pattern scans to the end of the text from each
+// opening tag that no closing tag follows, which takes quadratic time.
+function toTypedCommandArgs(text) {
+  const tagStart = text.indexOf(TYPED_COMMAND_ARGS_TAG);
+
+  if (tagStart === -1) {
+    return '';
+  }
+
+  const start = tagStart + TYPED_COMMAND_ARGS_TAG.length;
+  const end = text.indexOf('</command-args>', start);
+
+  return end === -1 ? '' : text.slice(start, end);
+}
+
 function stripInjectedTags(text) {
   return text.replace(INJECTED_TAGS_PATTERN, '').trim();
 }
@@ -833,7 +851,7 @@ function toTypedPrompt(record) {
   const command = toTypedCommand(record);
 
   if (command !== undefined) {
-    return `/${command} ${TYPED_COMMAND_ARGS_PATTERN.exec(text)?.[1] ?? ''}`.trim();
+    return `/${command} ${toTypedCommandArgs(text)}`.trim();
   }
 
   if (text.startsWith(INTERRUPT_PREFIX)) {
@@ -1725,6 +1743,10 @@ async function buildProfile({ chatExportDirs, ...agentHistoryDirs }, markedWords
 
 class UploadError extends Error {}
 
+// The upload got no answer. A sandbox can block the network, and the skill then runs the same
+// command once more, so the sample stays.
+class NetworkError extends UploadError {}
+
 // Git exits with an error when the name is not set, and the spawn fails when git is missing.
 // Both give no owner name.
 // A format character, such as a bidi override, could change how the story shows the name.
@@ -1937,7 +1959,7 @@ async function sendRequest(url, init) {
       signal: AbortSignal.timeout(UPLOAD_TIMEOUT_MS),
     });
   } catch (error) {
-    throw new UploadError(
+    throw new NetworkError(
       `The upload to ${new URL(url).origin} failed: ${describeNetworkError(error)}`,
     );
   }
@@ -2111,6 +2133,12 @@ async function uploadProfile(historyDirs, { groups, ownerNameFlag, pick, ...word
     origin,
     saved: uploads[origin],
     uploadsPath,
+  }).catch(async (error) => {
+    if (!(error instanceof NetworkError)) {
+      await rm(samplePath, { force: true });
+    }
+
+    throw error;
   });
 
   await writePrivateJson(uploadsPath, { ...uploads, [origin]: sent });

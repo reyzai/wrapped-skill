@@ -250,9 +250,9 @@ test('shows no bare exit as a repeated prompt', async (context) => {
 test('lists a calm prompt typed once under the prompts typed once', async (context) => {
   const machine = await createMachine(context);
 
-  await writePromptHistory(machine, [{ display: 'make the login page load faster' }]);
+  await writePromptHistory(machine, [{ display: 'make the cart page load faster' }]);
 
-  assert.equal(await sample(machine), 'Prompts typed once:\n1. make the login page load faster\n');
+  assert.equal(await sample(machine), 'Prompts typed once:\n1. make the cart page load faster\n');
 });
 
 test('ranks a long repeated prompt first when it has the most uses', async (context) => {
@@ -497,7 +497,7 @@ for (const { message, name, page, saved } of [
   test(`prints one error line for ${name}`, async (context) => {
     const machine = await createMachine(context);
 
-    await writePromptHistory(machine, [{ display: 'make the login page load faster' }]);
+    await writePromptHistory(machine, [{ display: 'make the cart page load faster' }]);
 
     if (saved) {
       await runSample(machine);

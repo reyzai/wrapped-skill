@@ -85,11 +85,11 @@ The script reads no other file of these folders or of the export. To get a data 
 ### What stays on your machine
 
 - Your history files. The script reads them on your machine.
-- Your prompt text, code, file paths and project names. Only the quotes, the top words, the file names and the MCP names are exceptions.
+- Your prompt text, code, file paths and project names. Only the quotes, the top words, the file names and the names of your skills, commands, MCP tools and models are exceptions.
 - The text of your chat exports. Only their counts and the slash command names of a claude.ai export upload.
 - The upload token of your story. The script saves it in `reyz-wrapped/uploads.json` in your config folder, and never prints it.
 
-The script masks emails, paths, URLs, IP addresses and long numbers in each quote. It drops a prompt with a key shape, a password word, code or a paste. It keeps only a quote of at most 200 characters made of plain words, so a prompt with a digit, a symbol or a word that mixes capitals drops. Thus a key, a token or a random password does not reach the agent. A secret of plain words only, such as a passphrase, can still pass, so the agent skips a quote that looks like a secret. A shell command counts only when it is a well-known public tool, and it uploads with no argument. A file name uploads with no folder, and a name that looks like a secret file, such as `.env`, never uploads. An MCP server or tool name that looks like a key, an IP address or a host never uploads. A top word that is a password word or looks like a key never uploads.
+The script masks emails, paths, URLs, IP addresses and long numbers in each quote. It drops a prompt with a key shape, a password word, code or a paste. It keeps only a quote of at most 200 characters made of plain words, so a prompt with a digit, a symbol or a word that mixes capitals drops. Thus a key, a token or a random password does not reach the agent. A secret of plain words only, such as a passphrase, can still pass, so the agent skips a quote that looks like a secret. A shell command counts only when it is a well-known public tool, and it uploads with no argument. A file name uploads with no folder, and a name that looks like a secret file, such as `.env`, never uploads. A skill, command, model or MCP name that looks like a key, an IP address or a host never uploads. A top word that is a password word or looks like a key never uploads.
 
 Anyone with the link of your story can see it. No page lists the stories, and the site asks search engines not to index them.
 
@@ -147,7 +147,7 @@ The folder holds the upload token of your story. Without the token, the next run
 
 ### Does my code leave my machine?
 
-No. Apart from the quotes, the top words, the file names and the MCP names, the skill uploads no prompt text, no code, no file path and no project name.
+No. Apart from the quotes, the top words, the file names and the names of your skills, commands, MCP tools and models, the skill uploads no prompt text, no code, no file path and no project name.
 
 ### Why do my Claude Code sessions cover only about 30 days?
 

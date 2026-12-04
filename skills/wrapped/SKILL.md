@@ -266,11 +266,11 @@ It uploads only:
 - For a claude.ai export, the ten names you typed most often as a slash command at the start of a message, such as `/grilling`, with their counts. Any word right after a slash at the start of a message counts as a name, unless it looks like a key, an IP address or a host.
 - The number of days with a prompt to any agent or chat app.
 - For each agent, the first and the last day of its history.
-- The names of your ten most used skills, typed or run by an agent, and of your slash commands, with their counts. A Claude skill counts when you type it or the agent runs it, in subagents too. A Codex skill counts when your prompt names it with `$`. A name that looks like a key, an IP address or a host does not upload.
+- The names of your ten most used skills, typed or run by an agent, and of your slash commands, with their counts. A Claude skill counts when you type it or the agent runs it, in subagents too. A Codex skill counts when your prompt names it with `$`. A skill or a command has the name that a person gave it, so the name can hold a company or project name. A name that looks like a key, an IP address or a host does not upload.
 - The names of your ten most called MCP tools and servers, with their counts. A server name is the name you gave it, so it can hold a company or project name. A name that looks like a key, an IP address or a host does not upload.
 - The ten shell commands you typed most in bash mode, after a `!`, in any agent, with their counts. A command that the agent ran on its own does not count. Only well-known public tools count, such as `git push` or `pnpm test`. Helpers that read and edit files, such as `grep` or `cat`, do not count. No path, argument, value or URL uploads.
 - The names of the ten files your agents edited most, with their counts. A file name uploads with no folder. A name that looks like a secret file, such as `.env` or `server.pem`, does not upload. A file name can hold a project name. You see the top file names only in the story, after the upload.
-- The names of the ten models your agents used most, with their counts. A model name uploads only when it starts with `claude-`, `gpt-`, `chatgpt-`, `codex-` or `o` and a digit. Every other model name uploads as `other`.
+- The names of the ten models your agents used most, with their counts. A model name uploads only when it starts with `claude-`, `gpt-`, `chatgpt-`, `codex-` or `o` and a digit. Every other model name uploads as `other`. A name with one of these starts uploads as written, so it can hold a company or project name, as in `gpt-4o-acme`.
 - Over all your agent prompts, counts of repeated prompts, and of prompts that say "please", "thanks" or a swear word.
 - The ten words you typed most often in your agent prompts, with their counts. Any word you typed can upload, also the name of a person, a company or a project, except a filler word, such as "the" or "ve". A password word and a word that looks like a key do not upload.
 - This agent reads the 2000 words you typed most often in your agent prompts, with their counts. It decides which of them are filler words, swear words, "please" and "thanks". The script counts the prompts that hold them.
@@ -285,7 +285,7 @@ It uploads only:
   - The script prints only a candidate of at most 200 characters made of plain words, spaces, common punctuation and emoji. A digit, a symbol, a word of more than 16 letters, or a capital past the first letter of a word that is not all in capitals, drops the candidate. Thus a key, a token or a random password does not reach a subagent. A secret of plain words only, such as a passphrase, can still pass, so a subagent skips a candidate that looks like a secret.
   - The subagents pick only quotes with no code and no names of people, places, companies, projects or addresses.
 
-Apart from the quotes, the top words, the file names and the MCP names, it uploads no prompt text, no code, no file path and no project name. The quotes reach the site before you see the story.
+Apart from the quotes, the top words, the file names and the names of your skills, commands, MCP tools and models, it uploads no prompt text, no code, no file path and no project name. The quotes reach the site before you see the story.
 
 Anyone with the story link can see the story. No page lists stories.
 

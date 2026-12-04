@@ -1571,6 +1571,7 @@ test('ranks no skill whose name is a host, an address or a key', async (context)
     toToolCalls('msg-1', [
       ['toolu_1', 'Skill', { skill: '10.0.0.5:8080' }],
       ['toolu_2', 'Skill', { skill: 'acme:release' }],
+      ['toolu_3', 'Skill', { skill: 'db.internal:5432' }],
     ]),
   ]);
 

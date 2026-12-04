@@ -352,8 +352,11 @@ The runners are `brew`, `bun`, `bundle`, `cargo`, `deno`, `docker`, `dotnet`, `g
   - `auth.json`, `oauth_creds.json`, a name that ends with `-key.json` or `_key.json`, `wp-config.php`, and a name that starts with `kubeconfig`;
   - `npmrc`, `netrc`, `pypirc`, `pgpass` and `htpasswd`, also with a leading `_`, and `known_hosts` and `authorized_keys`;
   - a token value: a key prefix such as `ghp_`, `github_pat_`, `glpat-`, `sk-`, `sk_live_`, `xoxb-` or `AKIA` at the start or after a separator, `hf_`, `npm_` or `pypi_` with 10 or more letters and digits after it, or a run of 20 or more letters and digits with a digit in it;
-  - more key and secret stores: `.der` files, `accessKeys*`, `rootkey*`, a name with `adminsdk` or `.keychain`, and `wallet.dat`;
-  - a name with an IP address, such as `10.0.0.5.conf`, or with a host label such as `.com.` or `.internal.`, such as `db.prod.acme.com.conf`.
+  - more key and secret stores: `.der` files, `accessKeys*`, `rootkey*`, a name with `adminsdk`, `.keychain` or `kubeconfig`, such as `prod.kubeconfig`, and `wallet.dat`;
+  - a name with the word `keys`, `recovery` or `seed` between separators, such as `aws-keys.csv`, `recovery-codes.txt` or `seed.txt`. `hotkeys.ts` stays. A source file with such a word drops too, such as `seed.ts` or `query-keys.ts`;
+  - a name with an IP address, such as `10.0.0.5.conf`;
+  - a name with the host label `.com`, `.net`, `.internal`, `.corp` or `.lan`, at the end or before another label, such as `db.internal` or `db.prod.acme.com.conf`, or with `.org.`. A name that ends with `.org` stays, because an Org mode file ends with it;
+  - a name with the label `.ai.`, `.app.`, `.co.`, `.dev.` or `.io.`, such as `api.acme.io.conf`, unless its last label is a source or config extension. These labels are top-level domains and also parts of file names, so `socket.io.js`, `webpack.dev.js` and `tsconfig.app.json` stay.
 - The schema refuses the first secret names in any case, with a `not` pattern on `fileName`. It writes each letter as a class such as `[eE]`, because a JSON Schema pattern has no case-insensitive flag. The token value check, the extra key stores and the host check run in the script only.
 
 ### Gaps of the shell commands and the edited files
@@ -363,7 +366,7 @@ The runners are `brew`, `bun`, `bundle`, `cargo`, `deno`, `docker`, `dotnet`, `g
 | A file name can name a project, a person or a company, such as `acme-pitch.md`. | The consent text says so. A file name holds no folder. A command name is always a known public program. |
 | A well-known program outside the list does not count. | The list holds about 250 common programs. A new entry is one word in `shell-commands.mjs`. |
 | A secret file with a name outside the list uploads its name, such as `prod.yaml`. Its content never uploads. | The list holds the common names of key, credential and environment files, common key prefixes and long token values. |
-| A host name with no known host label passes, such as `db.acme.conf`. | The consent text says that a file name can hold a project name. A file name holds no folder. |
+| A host name with no known host label passes, such as `db.acme.conf`. So does a name that ends with a label that is also a file extension, such as `acme.io` or `acme.org`, and a host name before a source or config extension, such as `api.acme.io.yaml`. | The consent text says that a file name can hold a project name. A file name holds no folder. |
 | A command after a heredoc with no delimiter line, or after a `case` statement, does not count. | None needed. The script prefers to drop. |
 | A custom command that no transcript shows does not count. Claude Code deletes transcripts after 30 days by default, so an older custom command drops, and so does a built-in command that the list misses. | The built-in commands always count. A new built-in command is one word in `build-profile.mjs`. |
 | A long history can edit more than 100 000 different files. A new name then evicts a rare name, and a name that gets in late counts only its uses after it got in. | The ranking shows the ten most used names. A name used often gets in and stays. |

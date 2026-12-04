@@ -209,7 +209,7 @@ node skills/wrapped/scripts/build-profile.mjs --upload --group 1,4,9 --pick 1,2,
 3. Drop a prompt of more than one line, or with a paste marker such as `[Pasted text #1]`.
 4. Drop a prompt that holds a key prefix from the [gitleaks](https://github.com/gitleaks/gitleaks) rule set. The prefixes cover AWS, GitHub, GitLab, Slack, Stripe, OpenAI, Anthropic, Google, npm, PyPI, SendGrid, Shopify, DigitalOcean, Twilio, Hugging Face and JSON Web Tokens.
    gitleaks also fixes the length after each prefix. The script drops on the prefix alone, so a cut key drops too.
-5. Drop a prompt with a password word in any form, with or without a value. The words are `password`, `pass`, `pw`, `pwd`, `passphrase`, `secret`, `token`, `api key`, `otp`, `pin` and `credentials`. They also include the password, secret and key words of each language of the landing page, and Spanish, such as `Kennwort`, `mdp`, `mot de passe`, `chiave`, `senha`, `şifre`, `parola`, `anahtar` and `contraseña`. A word for a key drops a prompt in these languages, although the English word `key` alone does not. Turkish `parola` means password, but Italian `parola` means word. Turkish comes first, so an Italian prompt with `parola` drops.
+5. Drop a prompt with a password word in any form, with or without a value. The words are `password`, `pass`, `pw`, `pwd`, `passphrase`, `secret`, `token`, `api key`, `key`, `login`, `otp`, `pin`, `credentials` and `ssn`. They also include the password, secret and key words of each language of the landing page, and Spanish, such as `Kennwort`, `mdp`, `mot de passe`, `chiave`, `senha`, `şifre`, `parola`, `anahtar` and `contraseña`. A word for a key drops a prompt in each of these languages. The list holds no word for code, such as `code` or Turkish `kod`, because most prompts with that word are about source code. Turkish `parola` means password, but Italian `parola` means word. Turkish comes first, so an Italian prompt with `parola` drops.
 6. Drop a prompt with an assignment to a key word of the gitleaks `generic-api-key` rule, a `Bearer` token or a PEM block.
 7. Drop a prompt with a pair such as `admin:hunter2`, an ARN or a webhook.
 8. Drop a prompt with a host or an email address in words (`db dot internal`), or an IP address in words (`10 0 0 5`).
@@ -234,11 +234,11 @@ A prompt holds at most 1 000 characters before the scrub, as step 1 says. A quot
 | Gap | Mitigation |
 | --- | --- |
 | The script holds 18 key prefixes. gitleaks holds over 200 rules. | The other drop steps catch most secrets with no known prefix. |
-| A secret of plain words with no password word beside it passes, such as `hunter` or the passphrase `correct horse battery staple`. | Few generated secrets hold only plain words. Only a subagent reads it. The subagent names a candidate by its number only, and skips a candidate that looks like a secret. The agent that runs the upload never reads it. |
+| A secret of plain words with no password word beside it passes, such as `hunter`, the passphrase `correct horse battery staple` or `the door code is kelebek`. | Few generated secrets hold only plain words. Only a subagent reads it. The subagent names a candidate by its number only, and skips a candidate that looks like a secret. The agent that runs the upload never reads it. |
 | The code check is a heuristic. Code with no punctuation that it knows passes. | The agent skips quotes with code. A quote is one line. |
 | A name of a person, a place, a company, a project or an address passes. | The agent skips quotes with names. File names and host names are masked. |
 | A secret split over two prompts passes. | Each quote is one prompt of one line. |
-| The scrub drops many harmless prompts, such as `make the tests pass` and each prompt with a digit, such as `fix the 3 failing tests`. It masks words such as `and/or`. | None needed. The scrub prefers to drop. |
+| The scrub drops many harmless prompts, such as `make the tests pass`, `fix the login page` and each prompt with a digit, such as `fix the 3 failing tests`. It masks words such as `and/or`. | None needed. The scrub prefers to drop. |
 | The password words cover only English, German, French, Italian, Portuguese, Turkish and some Spanish. | The agent skips private quotes. |
 | An agent phrase list holds the common forms only. A rare form or a typo does not count. | None needed. Each count is an estimate. A native speaker checks each list. |
 

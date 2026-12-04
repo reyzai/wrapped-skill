@@ -61,7 +61,7 @@ const GITLEAKS_KEY_PATTERNS = [
 const UNSAFE_PROMPT_PATTERNS = [
   // A password word, in any form, with or without a value after it. The words cover each language of
   // the Reyz landing page, and Spanish. A word for a key, such as `chiave`, drops too.
-  /(?<![\p{L}\p{N}])(?:pass(?:word|wd|phrase)?(?:s|es|ed|ing)?|pw[ds]?|secrets?|tokens?|api[\s_-]?keys?|otps?|pins?|credentials?|creds|passw[oö]rt(?:e|er)?|kennw[oö]rt\p{L}*|zugangsdaten|geheimnis\p{L}*|mdp|mots? de passe|identifiants?|cl[ée]s?|clefs?|parola\p{L}*|credenziali|chiav[ei]|segret[oi]|senhas?|palavras?[\s-]passe|credenciais|chaves?|segredos?|şifre\p{L}*|sifre\p{L}*|anahtar\p{L}*|gizli|contraseñas?|claves?)(?![\p{L}\p{N}])/iu,
+  /(?<![\p{L}\p{N}])(?:pass(?:word|wd|phrase)?(?:s|es|ed|ing)?|pw[ds]?|secrets?|tokens?|api[\s_-]?keys?|otps?|pins?|credentials?|creds|keys?|logins?|ssn|passw[oö]rt(?:e|er)?|kennw[oö]rt\p{L}*|zugangsdaten|geheimnis\p{L}*|mdp|mots? de passe|identifiants?|cl[ée]s?|clefs?|parola\p{L}*|credenziali|chiav[ei]|segret[oi]|senhas?|palavras?[\s-]passe|credenciais|chaves?|segredos?|şifre\p{L}*|sifre\p{L}*|anahtar\p{L}*|gizli|contraseñas?|claves?)(?![\p{L}\p{N}])/iu,
   // The key words of the gitleaks `generic-api-key` rule, with a value after them.
   /(?:access|auth|api|credential|creds|key|passw(?:or)?d|pwd|secret|token)[\w.-]{0,20}\s*(?:=|:|=>)\s*\S{4,}/iu,
   /\bbearer\s+\S{8,}/iu,

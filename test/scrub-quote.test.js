@@ -86,6 +86,9 @@ const PASSWORD_PROMPTS = [
   'le mot de passe est chat',
   'my passphrase is long',
   'keep my credentials safe',
+  'the db login is swordfish',
+  'abcdefghijklmnop is the key',
+  'ssn is one two three four five',
 ];
 
 const MASKED_SHAPES = [
@@ -97,7 +100,7 @@ const MASKED_SHAPES = [
   { name: 'a fullwidth email address', prompt: 'mail dev＠example․com', quote: 'mail [email]' },
   {
     name: 'a URL',
-    prompt: 'open https://example.com/login?next=1 now',
+    prompt: 'open https://example.com/cart?next=1 now',
     quote: 'open [url] now',
   },
   { name: 'a URL with no scheme', prompt: 'open www.example.com now', quote: 'open [url] now' },

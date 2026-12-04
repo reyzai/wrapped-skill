@@ -263,10 +263,10 @@ It uploads only:
 - For each agent, the active hours of all sessions and of the longest session.
 - For each chat export, counts: prompts, active days, prompts in each hour of the day and prompts on each day of the week, and its first and last day. Only these counts and the slash command names of a claude.ai export upload. No other chat text uploads.
 - For each chat export, an estimate of the reply tokens: the characters (Unicode code points) of the replies divided by 4.
-- For a claude.ai export, the ten names you typed most often as a slash command at the start of a message, such as `/grilling`, with their counts. Any word right after a slash at the start of a message counts as a name, unless it looks like a key.
+- For a claude.ai export, the ten names you typed most often as a slash command at the start of a message, such as `/grilling`, with their counts. Any word right after a slash at the start of a message counts as a name, unless it looks like a key, an IP address or a host.
 - The number of days with a prompt to any agent or chat app.
 - For each agent, the first and the last day of its history.
-- The names of your ten most used skills, typed or run by an agent, and of your slash commands, with their counts. A Claude skill counts when you type it or the agent runs it, in subagents too. A Codex skill counts when your prompt names it with `$`.
+- The names of your ten most used skills, typed or run by an agent, and of your slash commands, with their counts. A Claude skill counts when you type it or the agent runs it, in subagents too. A Codex skill counts when your prompt names it with `$`. A name that looks like a key, an IP address or a host does not upload.
 - The names of your ten most called MCP tools and servers, with their counts. A server name is the name you gave it, so it can hold a company or project name. A name that looks like a key, an IP address or a host does not upload.
 - The ten shell commands you typed most in bash mode, after a `!`, in any agent, with their counts. A command that the agent ran on its own does not count. Only well-known public tools count, such as `git push` or `pnpm test`. Helpers that read and edit files, such as `grep` or `cat`, do not count. No path, argument, value or URL uploads.
 - The names of the ten files your agents edited most, with their counts. A file name uploads with no folder. A name that looks like a secret file, such as `.env` or `server.pem`, does not upload. A file name can hold a project name. You see the top file names only in the story, after the upload.

@@ -202,7 +202,7 @@ const ZERO_TOKENS = Object.freeze({
 });
 
 // The pattern of a counter is the schema pattern of its names. A name that does not match never
-// counts.
+// counts. Neither does a name that looks like a key, an IP address or a host.
 class NameCounter {
   #namePattern;
   #usesByName = new BoundedCounter(MAX_DISTINCT_NAMES);
@@ -213,7 +213,10 @@ class NameCounter {
   }
 
   count(name) {
-    if (typeof name === 'string' && this.#namePattern.test(name)) {
+    const canCount =
+      typeof name === 'string' && this.#namePattern.test(name) && !isSecretName(name);
+
+    if (canCount) {
       this.#add(name, 1);
     }
   }

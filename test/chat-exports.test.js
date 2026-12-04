@@ -188,6 +188,25 @@ test('ranks the names that the user typed as a slash command at the start of a c
   });
 });
 
+test('ranks no slash name of a claude.ai export that is a host or an address', async (context) => {
+  const exportDir = await createExportDir(context, {
+    'conversations.json': [
+      {
+        chat_messages: [
+          toClaudeChatMessage('human', '/grilling'),
+          toClaudeChatMessage('human', '/10.0.0.5:8080 is down'),
+          toClaudeChatMessage('human', '/db.internal.acme.com is down'),
+        ],
+        name: 'Launch',
+      },
+    ],
+  });
+
+  const { profile } = await buildProfile(['--claude-chat-export', exportDir]);
+
+  assert.deepEqual(profile.claudeChat.skills.top, [{ name: 'grilling', uses: 1 }]);
+});
+
 test('leaves the skills out of a claude.ai block with no slash prompt', async (context) => {
   const exportDir = await createExportDir(context, {
     'conversations.json': [

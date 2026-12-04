@@ -1559,6 +1559,31 @@ test('ranks each skill run of every agent, typed or started by an agent, once', 
   });
 });
 
+test('ranks no skill whose name is a host, an address or a key', async (context) => {
+  const claudeConfigDir = await createTempDir(context);
+  const codexHome = await createTempDir(context);
+
+  await writeTranscript(claudeConfigDir, 'skills', [
+    toTypedRecord('2026-10-01T09:00:00Z', '<command-name>/db.internal.acme.com</command-name>'),
+    toTypedRecord('2026-10-01T09:00:01Z', 'Base directory for this skill: /s/db', {
+      isMeta: true,
+    }),
+    toToolCalls('msg-1', [
+      ['toolu_1', 'Skill', { skill: '10.0.0.5:8080' }],
+      ['toolu_2', 'Skill', { skill: 'acme:release' }],
+    ]),
+  ]);
+
+  await writeRollout(codexHome, 'terminal', [
+    toSessionMeta('terminal', 'codex-tui'),
+    toCodexSkillMention('2026-10-03T09:00:00Z', ['ghp', '_', 'a1B2'.repeat(9)].join('')),
+  ]);
+
+  const profile = await buildProfile(claudeConfigDir, codexHome);
+
+  assert.deepEqual(profile.skills.top, [{ name: 'acme:release', uses: 1 }]);
+});
+
 function toCodexMcpItem(id, tool) {
   return toCodexItem('2026-10-01T09:00:00Z', {
     id,
@@ -1889,6 +1914,21 @@ test('counts a command only when it is built in or a transcript shows it', async
     { name: 'clear', uses: 1 },
     { name: 'tdd', uses: 1 },
   ]);
+});
+
+test('counts no typed command whose name is a host or an address', async (context) => {
+  const claudeConfigDir = await createTempDir(context);
+
+  await writeTypedCommands(claudeConfigDir, ['/tdd', '/db.internal.acme.com', '/10.0.0.5:8080']);
+  await writePromptHistory(claudeConfigDir, [
+    '/tdd add a cart test',
+    '/db.internal.acme.com restart',
+    '/10.0.0.5:8080 ping',
+  ]);
+
+  const profile = await buildProfile(claudeConfigDir);
+
+  assert.deepEqual(profile.commands.top, [{ name: 'tdd', uses: 1 }]);
 });
 
 test('skips a record with a time that shows no valid day, so the profile stays valid', async (context) => {
